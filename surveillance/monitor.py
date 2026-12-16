@@ -1,5 +1,6 @@
 import argparse
 from collections import deque
+import math
 from pathlib import Path
 import time
 
@@ -78,23 +79,57 @@ def near(person, phone):
     return x <= a+c/2 <= x+w and y <= b+d/2 <= y+.8*h
 
 
+PHONE_MATCH_AMBIGUITY_MARGIN = .05
+
+
+def _phone_candidates(people, phone):
+    center_x = phone[0] + phone[2] / 2
+    center_y = phone[1] + phone[3] / 2
+    candidates = []
+    for index, person in enumerate(people):
+        if near(person, phone):
+            x, y, w, h = person
+            distance = (
+                ((center_x - (x + w/2)) / max(1, w)) ** 2
+                + ((center_y - (y + .4*h)) / max(1, h)) ** 2
+            )
+            candidates.append((distance, index))
+    return sorted(candidates)
+
+
 def match_phones(people, phones):
     matched = set()
     for phone in phones:
-        center_x = phone[0] + phone[2] / 2
-        center_y = phone[1] + phone[3] / 2
-        candidates = []
-        for person in people:
-            if near(person, phone):
-                x, y, w, h = person
-                distance = (
-                    ((center_x - (x + w/2)) / max(1, w)) ** 2
-                    + ((center_y - (y + .4*h)) / max(1, h)) ** 2
-                )
-                candidates.append((distance, tuple(person)))
+        candidates = _phone_candidates(people, phone)
         if candidates:
-            matched.add(min(candidates, key=lambda item: item[0])[1])
+            matched.add(tuple(people[candidates[0][1]]))
     return matched
+
+
+def match_phone_tracks(
+    people, phones, track_ids, ambiguity_margin=PHONE_MATCH_AMBIGUITY_MARGIN
+):
+    if len(people) != len(track_ids):
+        raise ValueError("Each current person detection must have a track ID")
+    if ambiguity_margin < 0:
+        raise ValueError("ambiguity_margin must be non-negative")
+
+    owners = {}
+    for phone_index, phone in enumerate(phones):
+        candidates = [
+            (distance, person_index)
+            for distance, person_index in _phone_candidates(people, phone)
+            if track_ids[person_index] is not None
+        ]
+        if not candidates:
+            continue
+        if (
+            len(candidates) > 1
+            and candidates[1][0] - candidates[0][0] <= ambiguity_margin
+        ):
+            continue
+        owners[phone_index] = track_ids[candidates[0][1]]
+    return owners
 
 
 def overlap(a, b):
@@ -102,6 +137,63 @@ def overlap(a, b):
     u, v, r, s = b
     area = max(0, min(x+w, u+r)-max(x,u)) * max(0, min(y+h,v+s)-max(y,v))
     return area / max(1, w*h+r*s-area)
+
+
+class PersonTracker:
+    def __init__(self, max_age=.6, max_center_distance=.75):
+        if max_age < 0:
+            raise ValueError("max_age must be non-negative")
+        if max_center_distance < 0:
+            raise ValueError("max_center_distance must be non-negative")
+        self.max_age = max_age
+        self.max_center_distance = max_center_distance
+        self.tracks = {}
+        self.next_id = 1
+
+    @staticmethod
+    def _center_distance(previous, current):
+        x, y, w, h = previous
+        a, b, c, d = current
+        center_x = x + w / 2
+        center_y = y + h / 2
+        next_center_x = a + c / 2
+        next_center_y = b + d / 2
+        scale = (
+            math.sqrt(max(1, w * h)) + math.sqrt(max(1, c * d))
+        ) / 2
+        return math.hypot(center_x - next_center_x, center_y - next_center_y) / scale
+
+    def update(self, boxes, now):
+        for track_id, (_, last_seen) in list(self.tracks.items()):
+            if now - last_seen > self.max_age:
+                del self.tracks[track_id]
+
+        candidates = []
+        for track_id, (previous, _) in self.tracks.items():
+            for index, box in enumerate(boxes):
+                movement = self._center_distance(previous, box)
+                if movement <= self.max_center_distance:
+                    cost = 1 - overlap(previous, box) + movement
+                    candidates.append((cost, track_id, index))
+
+        assignments = {}
+        used_tracks = set()
+        used_detections = set()
+        for _, track_id, index in sorted(candidates):
+            if track_id not in used_tracks and index not in used_detections:
+                assignments[index] = track_id
+                used_tracks.add(track_id)
+                used_detections.add(index)
+
+        track_ids = []
+        for index, box in enumerate(boxes):
+            track_id = assignments.get(index)
+            if track_id is None:
+                track_id = self.next_id
+                self.next_id += 1
+            self.tracks[track_id] = (tuple(box), now)
+            track_ids.append(track_id)
+        return track_ids
 
 
 class Confirmation:
@@ -125,7 +217,7 @@ class Confirmation:
 
 
 class Monitor:
-    def __init__(self):
+    def __init__(self, track_max_age=.6):
         try:
             self.detector = cv2.dnn.readNet(str(MODELS / "detector.onnx"))
         except cv2.error:
@@ -143,6 +235,7 @@ class Monitor:
         self.last = -1
         self.smoking = Confirmation()
         self.phone = Confirmation()
+        self.person_tracker = PersonTracker(max_age=track_max_age)
 
     def detect(self, frame):
         h, w = frame.shape[:2]
@@ -155,8 +248,13 @@ class Monitor:
     def analyze(self, frame, now):
         people, phones = self.detect(frame)
         marks = [(p, "phone") for p in phones]
-        matched = match_phones(people, phones)
-        close = [p for p in people if tuple(p) in matched]
+        track_ids = self.person_tracker.update(people, now)
+        phone_owners = match_phone_tracks(people, phones, track_ids)
+        matched_tracks = set(phone_owners.values())
+        close = [
+            person for person, track_id in zip(people, track_ids)
+            if track_id in matched_tracks
+        ]
         sustained = self.phone.update(close, now)
         candidates = []
         for person in people:

@@ -1,10 +1,11 @@
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 import numpy as np
 from surveillance.paths import MODELS
 from surveillance.monitor import (
-    Confirmation, Monitor, decode, match_phones, near, prepare_detector_input,
-    temporal, score,
+    Confirmation, Monitor, PersonTracker, decode, match_phone_tracks,
+    match_phones, near, prepare_detector_input, temporal, score,
 )
 
 
@@ -88,6 +89,92 @@ class Tests(unittest.TestCase):
 
         self.assertEqual(match_phones(people, [phone]), {tuple(people[1])})
         self.assertEqual(match_phones(people, [[300, 300, 10, 10]]), set())
+
+    def test_person_tracker_keeps_ids_stable(self):
+        tracker = PersonTracker()
+
+        first = tracker.update([[0, 0, 40, 100]], 0)
+        next_frame = tracker.update([[4, 2, 40, 100]], .1)
+
+        self.assertEqual(first, [1])
+        self.assertEqual(next_frame, first)
+
+    def test_person_tracker_matches_multiple_people_one_to_one(self):
+        tracker = PersonTracker()
+        first = tracker.update(
+            [[0, 0, 40, 100], [200, 0, 40, 100]], 0
+        )
+
+        next_frame = tracker.update(
+            [[195, 0, 40, 100], [5, 0, 40, 100]], .1
+        )
+
+        self.assertEqual(first, [1, 2])
+        self.assertEqual(next_frame, [2, 1])
+        self.assertEqual(len(set(next_frame)), 2)
+
+    def test_person_tracker_retains_id_across_missed_detection(self):
+        tracker = PersonTracker(max_age=.6)
+        first = tracker.update([[0, 0, 40, 100]], 0)
+
+        self.assertEqual(tracker.update([], .2), [])
+        self.assertEqual(tracker.update([[5, 0, 40, 100]], .4), first)
+
+    def test_person_tracker_expires_after_max_age(self):
+        tracker = PersonTracker(max_age=.5)
+        first = tracker.update([[0, 0, 40, 100]], 0)
+
+        tracker.update([], .51)
+        next_frame = tracker.update([[0, 0, 40, 100]], .52)
+
+        self.assertEqual(first, [1])
+        self.assertEqual(next_frame, [2])
+
+    @patch("surveillance.monitor.cv2.dnn.readNet")
+    def test_monitor_tracker_state_is_isolated(self, _read_net):
+        first = Monitor()
+        second = Monitor()
+
+        first.person_tracker.update([[0, 0, 40, 100]], 0)
+
+        self.assertEqual(second.person_tracker.tracks, {})
+        self.assertEqual(second.person_tracker.update([[0, 0, 40, 100]], 0), [1])
+
+    @patch("surveillance.monitor.cv2.dnn.readNet")
+    def test_analyze_preserves_phone_alerts_and_return_shape(self, _read_net):
+        monitor = Monitor()
+        person = [0, 0, 100, 200]
+        phone = [40, 50, 10, 10]
+        frame = np.zeros((240, 320, 3), np.uint8)
+        with patch.object(monitor, "detect", return_value=([person], [phone])):
+            first = monitor.analyze(frame, 0)
+            monitor.analyze(frame, .2)
+            confirmed = monitor.analyze(frame, .41)
+
+        self.assertEqual(first, ([(phone, "phone"), (person, "phone nearby")], False))
+        self.assertEqual(
+            confirmed,
+            ([(phone, "phone"), (person, "possible phone use")], False),
+        )
+
+    def test_phone_is_associated_with_current_person_track(self):
+        people = [[0, 0, 100, 200], [60, 0, 100, 200]]
+        phones = [[120, 80, 10, 20]]
+
+        self.assertEqual(match_phone_tracks(people, phones, [11, 12]), {0: 12})
+
+    def test_ambiguous_phone_is_left_unassigned(self):
+        people = [[0, 0, 100, 200], [20, 0, 100, 200]]
+        phones = [[55, 80, 10, 20]]
+
+        self.assertEqual(match_phone_tracks(people, phones, [11, 12]), {})
+
+    def test_phone_is_not_assigned_without_a_current_track_id(self):
+        people = [[0, 0, 100, 200]]
+        phones = [[40, 80, 10, 20]]
+
+        self.assertEqual(match_phone_tracks(people, phones, [None]), {})
+        self.assertEqual(match_phone_tracks([], phones, []), {})
 
     def test_video(self):
         x = temporal([np.array([i]) for i in range(5)])

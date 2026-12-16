@@ -53,11 +53,13 @@ The monitor processes frames locally, draws detection boxes, and prints the fram
 
 | Signal | What triggers it | What to review |
 | --- | --- | --- |
-| Possible phone use | [NanoDet-Plus](https://github.com/opencv/opencv_zoo/tree/main/models/object_detection_nanodet) finds a phone centered in the upper 80% of a person's box across multiple frames. | A nearby phone may belong to someone else. Check whether the person is handling it. |
+| Possible phone use | [NanoDet-Plus](https://github.com/opencv/opencv_zoo/tree/main/models/object_detection_nanodet) finds a phone centered in the upper 80% of a person's box and associates it with the closest non-ambiguous current person track across multiple frames. | A nearby phone may belong to someone else. Check whether the person is handling it. |
 | Possible smoking | A classifier scores the upper-body crop using [MobileNetV2](https://github.com/onnx/models/tree/main/validated/vision/classification/mobilenet) features. | Check for a visible cigarette. Eating and similar gestures can trigger alerts. |
 | Possible fight | A scene classifier compares features from five frames sampled about 250 milliseconds apart. | Review the whole interaction. The training label covers a range of violent scenes. |
 
 Phone use and smoking alerts require at least three consecutive detections over 0.4 seconds on overlapping person boxes. The fight alert applies to the entire scene.
+
+Person tracks use temporary IDs local to each monitor instance; they are not employee identities and are not displayed. Tracks are retained for up to 0.6 seconds by default after a missed detection, then expire; callers can configure this with `Monitor(track_max_age=seconds)`. Phone association uses current person detections only and is left unassigned when the nearest candidates are ambiguous. IDs may still switch when people overlap or remain occluded.
 
 **Review every alert manually.** Validate performance on authorized footage from the intended camera before using this prototype in a workplace. An alert alone cannot establish misconduct.
 
