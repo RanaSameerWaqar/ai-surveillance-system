@@ -11,9 +11,12 @@ __pycache__/
 *.zip
 *.onnx
 *.npz
+!models/phone.npz
 *.mp4
 *.avi
 dist/
 data/cache/
 logs/
 reports/
+avidence/
+/RUN_AND_CHECK.txt

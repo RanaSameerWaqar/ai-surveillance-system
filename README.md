@@ -10,22 +10,25 @@
     <img alt="Detector NanoDet-Plus" src="https://img.shields.io/badge/Detector-NanoDet--Plus-0084F0?style=flat-square">
     <img alt="Status Prototype" src="https://img.shields.io/badge/Status-Prototype-243449?style=flat-square">
   </p>
-  <p><a href="#quick-start">Quick start</a> &nbsp; &bull; &nbsp; <a href="#how-alerts-work">Alert logic</a> &nbsp; &bull; &nbsp; <a href="#evaluate-the-models">Evaluation</a> &nbsp; &bull; &nbsp; <a href="#training">Training</a></p>
+  <p><a href="#quick-start">Quick start</a> &nbsp; &bull; &nbsp; <a href="#event-snapshots">Snapshots</a> &nbsp; &bull; &nbsp; <a href="#how-alerts-work">Alert logic</a> &nbsp; &bull; &nbsp; <a href="#evaluate-the-models">Evaluation</a> &nbsp; &bull; &nbsp; <a href="#training">Training</a></p>
 </div>
 
 ## Quick start
 
-With the bundled models and Python installed, double-click **Run.cmd** to open the default webcam in full screen. To review a recording, drag the video onto **Run.cmd**. The first launch may need internet access to install OpenCV and NumPy.
+**Run.cmd saves event photos by default.** With Python and the bundled models installed, double-click **Run.cmd** to open the default webcam in full screen. To review a recording, drag the video onto **Run.cmd**. The first launch may need internet access to install OpenCV and NumPy.
 
 | Control | Action |
 | --- | --- |
 | **F** | Switch between full screen and a window |
 | **Q** or **Esc** | Stop the preview and release the camera |
 
-For a first test without a camera, open PowerShell in the project folder and run the sample video.
+### Test without saving photos
+
+After setup, open PowerShell in the project folder. The first command plays the sample video without opening your camera. The second opens the webcam. Both disable snapshot saving for that session.
 
 ~~~powershell
-.\Run.cmd data\examples\validation.mp4
+.\.runtime\Scripts\python.exe -m surveillance.monitor --source data\examples\validation.mp4 --no-snapshots
+.\.runtime\Scripts\python.exe -m surveillance.monitor --source 0 --no-snapshots
 ~~~
 
 <details>
@@ -36,16 +39,39 @@ Run these commands from the project root on Windows. Use camera index 1 for a se
 ~~~powershell
 python -m venv .runtime
 .\.runtime\Scripts\python.exe -m pip install -r requirements.txt
-.\.runtime\Scripts\python.exe -m surveillance.monitor --source 1
+.\.runtime\Scripts\python.exe -m surveillance.monitor --source 1 --no-snapshots
 ~~~
 
 For console output without a preview window, add the headless option.
 
 ~~~powershell
-.\.runtime\Scripts\python.exe -m surveillance.monitor --source data\examples\validation.mp4 --headless
+.\.runtime\Scripts\python.exe -m surveillance.monitor --source data\examples\validation.mp4 --headless --no-snapshots
 ~~~
 
 </details>
+
+## Event snapshots
+
+The monitor creates the four folders below automatically. To clear saved photos, stop the monitor and remove the JPEG files inside those folders. The folders can stay in place. The standalone crop extractor writes to its own output folder and is independent of the monitor.
+
+The public photos in `data/evaluation/` are labeled inputs for the accuracy checker. Running the checker does not open the webcam or save event photos.
+
+The monitor saves a full-frame JPEG on the first qualifying alert and again after **60 seconds** if the alert remains active. A countdown shows the next eligible capture. Each temporary track has an independent clock for each category. A lost track can return under a new number, and restarting the application resets timers. These IDs do not identify people across sessions.
+
+| Folder under the project root | Trigger |
+| --- | --- |
+| `avidence/phone_use/` | Sustained possible phone use |
+| `avidence/phone_at_ear/` | A possible phone at the ear or a detected raise to the ear |
+| `avidence/smoking/` | Sustained possible smoking |
+| `avidence/fighting/` | Possible fight, with one timer for the whole scene |
+
+Brief phone proximity and a hand near the ear alone do not trigger photos. The image caption includes the event, track or scene, and date and time. Cameras use the computer's local clock at frame acquisition. Recorded files use elapsed video time for cooldowns. Without a known recording start, the caption marks the review date and video offset. To show the original event date, supply the actual first-frame timestamp. The following example enables snapshot saving. Replace the timestamp with the actual start of your recording.
+
+~~~powershell
+.\.runtime\Scripts\python.exe -m surveillance.monitor --source data/examples/validation.mp4 --recording-start "2026-12-16T09:00:00+05:00"
+~~~
+
+Use `--cooldown 90` to change the interval or `--no-snapshots` for preview only. Headless runs also save photos unless disabled. The local folder is excluded from Git. Photos may include bystanders, remain until removed, and can reflect false alarms. Restrict access and review alerts before acting on them.
 
 ## Prepare head-crop proposals
 
@@ -59,7 +85,7 @@ The output directory contains crop images and an appended `manifest.jsonl` with 
 
 ## How alerts work
 
-The monitor processes frames locally, draws detection boxes, and prints the frame number when an alert begins. It does not record camera footage or identify employees.
+The monitor processes frames locally, draws detection boxes, and prints the frame number when an alert begins. It saves local event snapshots by default. It does not identify employees or save continuous video.
 
 | Signal | What triggers it | What to review |
 | --- | --- | --- |
@@ -67,9 +93,9 @@ The monitor processes frames locally, draws detection boxes, and prints the fram
 | Possible smoking | A classifier scores the upper-body crop using [MobileNetV2](https://github.com/onnx/models/tree/main/validated/vision/classification/mobilenet) features. | Check for a visible cigarette. Eating and similar gestures can trigger alerts. |
 | Possible fight | A scene classifier compares features from five frames sampled about 250 milliseconds apart. | Review the whole interaction. The training label covers a range of violent scenes. |
 
-Phone use and smoking alerts require at least three consecutive detections over 0.4 seconds on overlapping person boxes. The fight alert applies to the entire scene.
+General phone proximity and smoking alerts require at least three consecutive detections over 0.4 seconds on overlapping person boxes. The fight alert applies to the entire scene.
 
-Person tracks use temporary IDs local to each monitor instance; they are not employee identities and are not displayed. Tracks are retained for up to 0.6 seconds by default after a missed detection, then expire; callers can configure this with `Monitor(track_max_age=seconds)`. Phone association uses current person detections only and is left unassigned when the nearest candidates are ambiguous. IDs may still switch when people overlap or remain occluded.
+Person tracks use temporary IDs local to each monitor instance; they are not employee identities and are not displayed. Live camera tracks are retained for 1.2 seconds and file tracks for 0.6 seconds after a missed detection, then expire; callers can configure this with `Monitor(track_max_age=seconds)`. Phone association uses current person detections only and is left unassigned when the nearest candidates are ambiguous. IDs may still switch when people overlap or remain occluded.
 
 **Review every alert manually.** Validate performance on authorized footage from the intended camera before using this prototype in a workplace. An alert alone cannot establish misconduct.
 
@@ -94,7 +120,41 @@ These results use the original sample models at the default classifier threshold
 
 The smoking test uses whole images, while the live monitor uses crops. The fight test samples the middle of each clip. The samples favor smaller files and may contain related scenes across splits. These scores measure the classifiers on that sample and cannot predict live alert accuracy.
 
-**Person and phone detection** uses three manually annotated [Unsplash](https://unsplash.com/) photos. At 0.35 confidence and 0.50 intersection over union, NanoDet matched 5 of 9 people and missed both phones. This small check highlights missed detections. The checker reports box precision, recall, and F1 because true negatives have no fixed count for object detection. Phone use has no separate labeled activity test.
+### Phone detection
+
+The monitor combines NanoDet-Plus with the [YOLO11n detector and pose models](https://huggingface.co/unileon-robotics/YOLO11-ONNX/tree/main). The auxiliary ONNX exports are marked AGPL-3.0 and use 480 by 640 input. To restore missing auxiliary files, run the following from the project root.
+
+~~~powershell
+.\.runtime\Scripts\python.exe -m tools.call_models
+~~~
+
+The secondary detector uses 0.18 for ordinary phones and accepts weaker proposals down to 0.08 with supporting ear geometry. When no strong phone is found, a MobileNetV2 classifier checks up to five NanoDet candidates. Duplicate person boxes that overlap a phone are filtered using body landmarks. The added networks increase CPU load and can reduce frame rate.
+
+| Preview label | Meaning |
+| --- | --- |
+| phone | A cyan box marks the device. |
+| hand near ear | A raised wrist is near the ear. There is insufficient evidence for a phone alert. |
+| possible phone at ear | Phone and ear geometry persist across frames. A cropped wrist is allowed when the device covers a visible ear. |
+| possible phone raised to ear | The same track recently had a phone lower down, followed by a device or raised wrist at the ear. |
+
+A phone at the ear does not establish an active call. The rise rule uses a short history on the same temporary person track. It can miss fast movements or mistake a separate gesture for a phone being raised.
+
+The three manually labeled photos yielded two matched phone boxes out of two and eight matched people out of nine at 0.50 IoU. On the 20-image comparison set the combined monitor flagged 7 of 10 positive images and 2 of 10 negative images, with 2 matched phone boxes. See reports/phone_combined.json. The separate training benchmark below evaluates the original crop classifier only.
+
+The classifier used 96 images for training and 24 for validation from [IITR on Kaggle](https://www.kaggle.com/datasets/lakshyataragi/mobilephoneusagedatasetiitr). Another 30 development images informed the choice of method. On 20 additional images, the original detector flagged 0 of 10 positive images and 1 of 10 negatives. The new version flagged 4 positives and 2 negatives. Only 2 of 10 labeled boxes matched at 0.50 IoU. Some annotations include hands. The sample favors small files and may include related scenes. Actual phone use requires separate activity labels.
+
+Run the phone benchmark with the bundled archive. It writes reports/phone.json. The fresh results refer to those last 20 images.
+
+~~~powershell
+.\.runtime\Scripts\python.exe -m surveillance.train_phone --check
+~~~
+
+To recreate the archive if missing, run the first command below. The second retrains and replaces the local phone weights.
+
+~~~powershell
+.\.runtime\Scripts\python.exe -m tools.subset phone 85
+.\.runtime\Scripts\python.exe -m surveillance.train_phone
+~~~
 
 <details>
 <summary><strong>Compare thresholds, add annotations, or run software tests</strong></summary>

@@ -1,0 +1,52 @@
+"""Classify NanoDet phone proposals using MobileNetV2 crop features."""
+# Use OpenCV image and video operations.
+import cv2
+# Use vectorized image and model calculations.
+import numpy as np
+
+
+# Gather weak phone detections for a second opinion.
+def proposals(outputs, width, height, transform):
+    # Reuse detection and tracking logic.
+    from .monitor import decode
+    # Limit each batch to five sufficiently large candidates.
+    return [b for b in decode(outputs, width, height, .035, transform, phone_only=True)[0]
+            if min(b[2:]) >= 8][:5]
+
+
+# Embed phone patches together.
+def encode(net, frame, boxes):
+    # Accumulate fixed-size inputs.
+    crops = []
+    # Visit boxes in detector order.
+    for x,y,w,h in boxes:
+        # Include context around the device.
+        pad = round(.15*max(w,h))
+        # Clamp leading edges to prevent negative indexing.
+        crop = frame[max(0,y-pad):y+h+pad, max(0,x-pad):x+w+pad]
+        # Resize for MobileNetV2.
+        crops.append(cv2.resize(crop, (224,224)))
+    # Reverse BGR channels and scale intensities.
+    batch = np.asarray(crops, dtype=np.float32)[:,:,:,::-1]/255
+    # Center each color channel.
+    batch -= np.array([.485,.456,.406],np.float32)
+    # Match the training standard deviations.
+    batch /= np.array([.229,.224,.225],np.float32)
+    # Use batch, channel, height, width order.
+    net.setInput(batch.transpose(0,3,1,2))
+    # Preserve one feature vector per proposal.
+    return net.forward().reshape(len(boxes),-1)
+
+
+# Select at most one fallback phone.
+def choose(model, features, boxes):
+    # Handle empty proposal sets.
+    if not boxes:
+        # Avoid indexing an empty score array.
+        return []
+    # Apply the fitted linear model to the entire batch.
+    scores = features @ model["weights"] + model["bias"]
+    # Find the strongest candidate.
+    i = int(np.argmax(scores))
+    # Use the cutoff selected during validation.
+    return [boxes[i]] if scores[i] >= model["threshold"] else []
