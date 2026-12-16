@@ -47,6 +47,16 @@ For console output without a preview window, add the headless option.
 
 </details>
 
+## Prepare head-crop proposals
+
+Use the standalone extractor to save padded upper-person crops from original-resolution frames. The crops are proposals for human review, not guaranteed head or ear detections. It reuses person detections and temporary tracks without running or changing phone, smoking, or fight analysis.
+
+~~~powershell
+.\.runtime\Scripts\python.exe -m surveillance.crops --source "data\examples\office.mp4" --output "data\head_crops" --session-id "office-session"
+~~~
+
+The output directory contains crop images and an appended `manifest.jsonl` with source/session, frame/timestamp, track ID, original dimensions, person/crop boxes, and crop filename. At most one crop per track is saved per second by default; use `--interval` to change that limit. For a live camera, use `--source 0`.
+
 ## How alerts work
 
 The monitor processes frames locally, draws detection boxes, and prints the frame number when an alert begins. It does not record camera footage or identify employees.
