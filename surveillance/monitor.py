@@ -9,14 +9,42 @@ from .paths import MODELS
 from .features import Encoder, score, temporal
 
 
-def decode(outputs, width, height, threshold=.35):
+INPUT_SIZE = 416
+
+
+def prepare_detector_input(frame):
+    height, width = frame.shape[:2]
+    scale = min(INPUT_SIZE / width, INPUT_SIZE / height)
+    resized_width = max(1, int(width * scale))
+    resized_height = max(1, int(height * scale))
+    pad_x = (INPUT_SIZE - resized_width) // 2
+    pad_y = (INPUT_SIZE - resized_height) // 2
+
+    mean = np.array([103.53, 116.28, 123.675], dtype=np.float32)
+    std = np.array([57.375, 57.12, 58.395], dtype=np.float32)
+    resized = cv2.cvtColor(
+        cv2.resize(frame, (resized_width, resized_height), interpolation=cv2.INTER_AREA),
+        cv2.COLOR_BGR2RGB,
+    ).astype(np.float32)
+    letterboxed = np.zeros((INPUT_SIZE, INPUT_SIZE, 3), dtype=np.float32)
+    letterboxed[pad_y:pad_y+resized_height, pad_x:pad_x+resized_width] = resized
+    tensor = (letterboxed - mean) / std
+    return tensor, (resized_width / width, resized_height / height, pad_x, pad_y)
+
+
+def decode(outputs, width, height, threshold=.35, transform=None):
+    if transform is None:
+        scale_x, scale_y = INPUT_SIZE / width, INPUT_SIZE / height
+        pad_x, pad_y = 0, 0
+    else:
+        scale_x, scale_y, pad_x, pad_y = transform
     layers = {a.shape[-2:]: a.reshape(a.shape[-2:]) for a in outputs}
     found = {0: [], 67: []}
     for (count, channels), classes in layers.items():
         if channels != 80:
             continue
         side = round(count ** .5)
-        stride = min((8, 16, 32, 64), key=lambda s: abs(416/s - side))
+        stride = min((8, 16, 32, 64), key=lambda s: abs(INPUT_SIZE/s - side))
         for label, boxes in found.items():
             for i in np.flatnonzero(classes[:, label] >= threshold):
                 logits = layers[count, 32][i].reshape(4, 8)
@@ -24,9 +52,12 @@ def decode(outputs, width, height, threshold=.35):
                 l, t, r, b = (p @ np.arange(8)) / p.sum(axis=1) * stride
                 x = (i % side + .5) * stride - .5
                 y = (i // side + .5) * stride - .5
-                box = np.clip([x-l, y-t, x+r, y+b], 0, 416)
-                x1, y1, x2, y2 = (
-                    box * np.array([width, height, width, height]) / 416).astype(int)
+                box = np.clip([x-l, y-t, x+r, y+b], 0, INPUT_SIZE)
+                source_box = np.clip(
+                    [(box[0]-pad_x)/scale_x, (box[1]-pad_y)/scale_y,
+                     (box[2]-pad_x)/scale_x, (box[3]-pad_y)/scale_y],
+                    [0, 0, 0, 0], [width, height, width, height])
+                x1, y1, x2, y2 = source_box.astype(int)
                 boxes.append(([int(x1), int(y1), int(x2-x1), int(y2-y1)], float(classes[i,label])))
     if not any(k[1] == 80 for k in layers):
         raise ValueError(f"Unexpected NanoDet outputs: {list(layers)}")
@@ -45,6 +76,25 @@ def near(person, phone):
     x, y, w, h = person
     a, b, c, d = phone
     return x <= a+c/2 <= x+w and y <= b+d/2 <= y+.8*h
+
+
+def match_phones(people, phones):
+    matched = set()
+    for phone in phones:
+        center_x = phone[0] + phone[2] / 2
+        center_y = phone[1] + phone[3] / 2
+        candidates = []
+        for person in people:
+            if near(person, phone):
+                x, y, w, h = person
+                distance = (
+                    ((center_x - (x + w/2)) / max(1, w)) ** 2
+                    + ((center_y - (y + .4*h)) / max(1, h)) ** 2
+                )
+                candidates.append((distance, tuple(person)))
+        if candidates:
+            matched.add(min(candidates, key=lambda item: item[0])[1])
+    return matched
 
 
 def overlap(a, b):
@@ -96,15 +146,17 @@ class Monitor:
 
     def detect(self, frame):
         h, w = frame.shape[:2]
-        small = cv2.resize(frame, (416, 416))
-        x = (small - [103.53, 116.28, 123.675]) / [57.375, 57.12, 58.395]
-        self.detector.setInput(cv2.dnn.blobFromImage(x.astype(np.float32)))
-        return decode(self.detector.forward(self.detector.getUnconnectedOutLayersNames()), w, h)
+        x, transform = prepare_detector_input(frame)
+        self.detector.setInput(cv2.dnn.blobFromImage(x))
+        return decode(
+            self.detector.forward(self.detector.getUnconnectedOutLayersNames()),
+            w, h, transform=transform)
 
     def analyze(self, frame, now):
         people, phones = self.detect(frame)
         marks = [(p, "phone") for p in phones]
-        close = [p for p in people if any(near(p, phone) for phone in phones)]
+        matched = match_phones(people, phones)
+        close = [p for p in people if tuple(p) in matched]
         sustained = self.phone.update(close, now)
         candidates = []
         for person in people:
