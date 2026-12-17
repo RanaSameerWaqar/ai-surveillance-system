@@ -20,7 +20,7 @@ from .paths import ROOT
 
 
 # Declare the four output folders.
-CATEGORIES = ("phone_use", "phone_at_ear", "smoking", "fighting")
+CATEGORIES = ("phone_use", "smoking", "fighting")
 
 
 # Keep event data stable while saving.

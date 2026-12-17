@@ -19,8 +19,8 @@ import numpy as np
 from .paths import MODELS
 # Verify candidate device patches.
 from .phone import proposals, encode, choose
-# Use the auxiliary pose and gesture logic.
-from . import calls
+# Use the shared phone detection helpers.
+from . import phone
 # Prepare timestamped event captures.
 from .snapshots import Event, SnapshotWriter, event_time, positive_seconds
 # Reuse feature extraction and scoring helpers.
@@ -435,16 +435,8 @@ class Monitor:
         self.phone = Confirmation()
         # Assign temporary IDs for this camera.
         self.person_tracker = PersonTracker(max_age=track_max_age)
-        # Retain enough history to distinguish a raised phone.
-        self.calls = calls.CallHistory()
         # Hold only the current frame's snapshot requests.
         self.events = []
-        # Associate device indices with possible ear positions.
-        self.ear_links = {}
-        # Track raised wrists in this frame.
-        self.raised = set()
-        # Remember devices observed below the head.
-        self.low = set()
         # Allow operation without auxiliary networks.
         self.aux = None
         # Use matching object and pose exports.
@@ -455,7 +447,7 @@ class Monitor:
             self.aux = tuple(cv2.dnn.readNet(str(p)) for p in paths)
         else:
             # Explain how to restore pose checks.
-            print("Phone-to-ear checks disabled. Run python -m tools.call_models")
+            print("Auxiliary phone detection disabled. Run python -m tools.phone_models")
 
     # Run object detection without saving any images.
     def detect(self, frame):
@@ -469,16 +461,14 @@ class Monitor:
         outputs = self.detector.forward(self.detector.getUnconnectedOutLayersNames())
         # Recover full-resolution people and phones.
         people, phones = decode(outputs, w, h, transform=transform)
-        # Clear associations from the preceding frame.
-        self.ear_links, self.raised, self.low = {}, set(), set()
         # Use additional pose and object evidence if installed.
         if self.aux:
             # Reuse one preprocessed image for both networks.
-            inputs = calls.blob(frame)
+            inputs = phone.blob(frame)
             # Find device proposals independently.
-            devices = calls.infer(self.aux[0], inputs)
+            devices = phone.infer(self.aux[0], inputs)
             # Locate body keypoints.
-            poses = calls.infer(self.aux[1], inputs, pose=True)
+            poses = phone.infer(self.aux[1], inputs, pose=True)
         else:
             # Keep the NanoDet path usable without the pair.
             devices, poses = [], []
@@ -497,12 +487,6 @@ class Monitor:
     def combine(self, people, phones, devices, poses):
         # Independent pose support keeps the body when a phone covers the face.
         confirmed = [p for p, confidence in devices if confidence >= .18]
-        # Reconsider weaker candidates near a visible ear.
-        for box, confidence in devices:
-            # Require supporting geometry for weak scores.
-            if confidence < .18 and any(calls.hand_at_ear(k, box) for _, k in poses):
-                # Keep supported device candidates.
-                confirmed.append(box)
         # Remove duplicate NanoDet phone boxes.
         phones = confirmed + [p for p in phones if all(overlap(p,q) < .30 for q in confirmed)]
         # Reject a duplicate full-device "body" without visible facial landmarks.
@@ -522,23 +506,6 @@ class Monitor:
                 continue
             # Retain remaining NanoDet bodies.
             bodies.append(person)
-        # Check each pose against all phones.
-        for i, (_, points) in enumerate(poses):
-            # Look for a raised wrist.
-            if calls.by_head(points) is not None:
-                # Remember this body index for temporal matching.
-                self.raised.add(i)
-            # Keep device indices aligned with the returned boxes.
-            for j, box in enumerate(phones):
-                # Check device position against the ear.
-                if calls.hand_at_ear(points, box):
-                    # Collect all owners to detect ambiguous matches.
-                    self.ear_links.setdefault(j, []).append(i)
-                # Look for a phone below the face but near the torso.
-                elif (points[0,2] > .4 and box[1] > points[0,1]+.12*bodies[i][3]
-                      and near(bodies[i],box)):
-                    # Save the starting position for a possible raise.
-                    self.low.add((i,j))
         # Return the combined detections.
         return bodies, phones
 
@@ -554,28 +521,6 @@ class Monitor:
         track_ids = self.person_tracker.update(people, now)
         # Use torso proximity for initial ownership.
         phone_owners = match_phone_tracks(people, phones, track_ids)
-        # Track devices supported by ear geometry.
-        at_ear = set()
-        # Resolve each device independently.
-        for j, indices in self.ear_links.items():
-            # Accept a unique ear match.
-            if len(indices) == 1:
-                # Translate pose index to session ID.
-                owner = track_ids[indices[0]]
-                # Prefer the ear evidence over torso distance.
-                phone_owners[j] = owner
-                # Remember who has a phone by their ear.
-                at_ear.add(owner)
-            else:
-                # Remove uncertain ownership.
-                phone_owners.pop(j, None)
-        # Require a matched device before marking a low position.
-        low = {track_ids[i] for i,j in self.low if phone_owners.get(j) == track_ids[i]}
-        # Classify current gestures using earlier observations.
-        call_labels = self.calls.update(now, {
-            tid: (tid in low, tid in at_ear, i in self.raised)
-            for i,tid in enumerate(track_ids)
-        })
         # Count each associated track once.
         matched_tracks = set(phone_owners.values())
         # Extract bodies that have an assigned device.
@@ -605,14 +550,11 @@ class Monitor:
         for person, tid in zip(people, track_ids):
             # Start with a clean label list.
             alerts = []
-            # Prefer specific call cues over generic proximity.
-            if tid in call_labels:
-                # Include the gesture description.
-                alerts.append(call_labels[tid])
-            # Check the persistent phone condition.
-            elif tuple(person) in sustained:
+            if tuple(person) in sustained:
                 # Mark sustained use as possible.
                 alerts.append("possible phone use")
+                owned = tuple(tuple(phones[j]) for j, owner in phone_owners.items() if owner == tid)
+                self.events.append(Event("phone_use", "possible phone use", tid, tuple(person), owned))
             # Show a weak nearby signal for review.
             elif person in close:
                 # Keep brief proximity out of snapshot storage.
@@ -623,15 +565,6 @@ class Monitor:
                 alerts.append("possible smoking")
                 # Save a separate smoking event with this track.
                 self.events.append(Event("smoking", "possible smoking", tid, tuple(person)))
-            # Exclude mere proximity and unsupported hand movements.
-            if alerts and alerts[0] in ("possible phone use", "possible phone at ear",
-                                        "possible phone raised to ear"):
-                # Group both ear gestures under one timer.
-                category = "phone_use" if alerts[0] == "possible phone use" else "phone_at_ear"
-                # Include only devices assigned to this person.
-                owned = tuple(tuple(phones[j]) for j,owner in phone_owners.items() if owner == tid)
-                # Freeze coordinates before the tracker advances.
-                self.events.append(Event(category, alerts[0], tid, tuple(person), owned))
             # Retain a neutral label for other people.
             marks.append((person, ", ".join(alerts) or "person"))
         # Sample the scene roughly four times per second.

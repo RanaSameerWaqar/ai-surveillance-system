@@ -1,0 +1,174 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Evidence dashboard</title>
+<style>
+@font-face{font-family:Roboto;src:url(/Roboto.woff2);font-weight:100 900}
+*{box-sizing:border-box}
+body{margin:0;background:#f3f6fa;color:#172940;font:15px Roboto,Arial,sans-serif}
+main,header div{width:min(1240px,92%);margin:auto}
+header{background:#10243b;color:white}
+header div,.row,nav,footer{display:flex;align-items:center;gap:14px;flex-wrap:wrap}
+header div{height:72px;font-size:19px;font-weight:650}
+#status{margin-left:auto;color:#8ee8d6;font-size:14px;font-weight:450}
+main{padding:40px 0}
+h1,h2,p{margin:0}
+h1{font-size:clamp(28px,4vw,38px);letter-spacing:-1px}
+p,small{color:#586c83;line-height:1.6}
+p{margin-top:6px}
+button,input,select,a{font:inherit;color:inherit;background:white;border:1px solid #ccd6e0;padding:10px 14px;border-radius:8px;min-width:0}
+button,a,select{cursor:pointer;font-weight:500;text-decoration:none}
+button:hover,a:hover,select:hover{border-color:#13867d}
+:focus-visible{outline:3px solid #339ef2}
+nav{display:grid;grid-template-columns:repeat(4,1fr);margin:28px 0}
+nav button{padding:20px;text-align:left;border-radius:14px;border-color:#dce4ec}
+nav button[aria-pressed=true],a{color:white;background:#143553;border-color:#143553}
+strong{display:block;font-size:33px;margin:12px 0}
+meterbar{display:block;height:5px;border-radius:4px;background:#899cb533;overflow:hidden}
+i{display:block;height:100%;background:var(--tone);border-radius:4px}
+section{background:white;border:1px solid #dce4ec;border-radius:16px;box-shadow:0 5px 20px #19395a05;padding:24px}
+h2{font-size:21px;letter-spacing:-.4px}
+.row{justify-content:space-between}
+#count{font-size:14px;color:#566b82}
+form{display:flex;gap:12px;margin:22px 0;flex-wrap:wrap}
+input[type=search]{flex:1 1 230px}
+#grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(310px,100%),1fr));gap:18px}
+.card{padding:0;overflow:hidden;text-align:left;border-radius:12px}
+.card img{display:block;width:100%;aspect-ratio:16/10;object-fit:contain;background:#101f31;color:white}
+.card div{padding:16px}
+.card small{display:block;margin-top:6px}
+#empty{text-align:center;border-top:1px solid #e4eaf1;padding:58px 0}
+#empty svg{margin-bottom:16px}
+footer{justify-content:center;margin-top:22px}
+dialog{width:min(1050px,96%);border:none;border-radius:14px;padding:20px;color:inherit}
+dialog::backdrop{background:#071526cf}
+#full{width:100%;max-height:62vh;object-fit:contain;background:#101f31;margin:16px 0;color:white}
+#details{overflow-wrap:anywhere}
+[hidden]{display:none}
+@media(max-width:760px){
+nav{grid-template-columns:1fr 1fr;gap:8px}
+
+nav button{padding:13px}
+strong{font-size:24px;margin:6px 0}
+section{padding:15px}
+main{padding:24px 0}
+header div{font-size:16px;gap:8px}
+#status{font-size:12px}
+}
+</style>
+<header><div>
+<svg width="34" height="34" viewBox="0 0 34 34" fill="none" stroke="#65dfcc" stroke-width="3" aria-hidden="true">
+<path d="M3 13V7Q3 3 7 3H13M21 3H27Q31 3 31 7V13M31 21V27Q31 31 27 31H21M13 31H7Q3 31 3 27V21"/>
+<circle cx="17" cy="17" r="7"/></svg>
+Surveillance <span id="status" role="status">Connecting</span></div></header>
+<main>
+<h1>Evidence dashboard</h1>
+<p>Review saved snapshots from camera and video sessions.</p>
+<nav aria-label="Filter by category"></nav>
+<section>
+<div class="row"><h2>Snapshot library</h2><span id="count"></span></div>
+<form onsubmit="return false">
+<input type="search" id="search" placeholder="Search track, session or filename" aria-label="Search snapshots">
+<input type="date" aria-label="Filter by date" id="day">
+<select id="sort" aria-label="Sort snapshots"><option>Newest first</option><option>Oldest first</option></select>
+<button type="button" id="reset">Reset filters</button>
+</form>
+<div id="grid"></div>
+<div id="empty" hidden>
+<svg width="132" height="96" viewBox="0 0 132 96" fill="none" aria-hidden="true">
+<circle cx="66" cy="48" r="48" fill="#eff6fa"/>
+<rect x="22" y="22" width="78" height="54" rx="6" fill="#c1d8e7" transform="rotate(-10 22 22)"/>
+<rect x="31" y="23" width="78" height="55" rx="6" fill="white" stroke="#264a69" stroke-width="2"/>
+<path d="M38 70L59 46L74 61L85 51L102 70Z" fill="#60c9ba"/>
+<circle cx="85" cy="38" r="6" fill="#edb052"/></svg>
+<h2 id="message"></h2><p id="hint"></p></div>
+<footer hidden><button id="prev">Previous</button><span id="page"></span><button id="next">Next</button></footer>
+</section>
+<p><small>For videos without a recording start time, the monitor shows the review time. Check the image for the video position.</small></p>
+</main>
+<dialog aria-labelledby="title">
+<div class="row"><h2 id="title"></h2><button id="close">Close</button></div>
+<img id="full" alt="Snapshot unavailable">
+<div class="row"><div id="details"></div><a id="download">Download original</a></div>
+</dialog>
+<script>
+const $ = selector => document.querySelector(selector)
+const label = key => key ? key[0].toUpperCase()+key.slice(1).replaceAll('_',' ') : 'All snapshots'
+const colors=['#54d4bf','#368edb','#e99b35','#de6473']
+const size=24
+let rows=[], category='', page=0, previous=''
+function describe(r){
+  const date=new Date(r.stamp).toLocaleDateString('en-GB',{day:'numeric',month:'short',year:'numeric'})
+  return (r.fallback?'File modified ':'')+date+'   '+r.stamp.slice(11,19)
+}
+function openPhoto(r){
+  $('#title').textContent=[label(r.category),r.subject].join('   ')
+  $('#full').src=$('#download').href=r.url
+  $('#download').download=r.name
+  $('#details').innerText=describe(r)+'\n'+r.name
+  $('dialog').showModal()
+}
+$('#close').onclick=()=>$('dialog').close()
+function render(){
+  for(const btn of $('nav').children) btn.setAttribute('aria-pressed',btn.value===category)
+  const query=$('#search').value.trim().toLowerCase(), day=$('#day').value
+  const matches=rows.filter(r=>(!category||r.category===category)&&r.stamp.startsWith(day)&&
+    [r.name,r.subject,label(r.category)].join(' ').toLowerCase().includes(query))
+  if($('#sort').selectedIndex) matches.reverse()
+  const n=matches.length, pages=Math.ceil(n/size)
+  page=Math.max(0,Math.min(page,pages-1))
+  $('#count').textContent=n+(n===1?' snapshot':' snapshots')
+  $('footer').hidden=pages<=1
+  $('#prev').disabled=!page
+  $('#next').disabled=page>=pages-1
+  $('#page').textContent='Page '+(page+1)+' of '+pages
+  $('#empty').hidden=!!n
+  $('#message').textContent=rows.length?'No matching snapshots':'No snapshots yet'
+  $('#hint').textContent=rows.length?'Try another category, date or search term.':'Start the monitor with Run.cmd. Saved photos will appear here automatically.'
+  $('#grid').replaceChildren(...matches.slice(page*size,(page+1)*size).map(r=>{
+    const card=document.createElement('button')
+    card.className='card'
+    card.innerHTML='<img loading="lazy" alt="Snapshot unavailable"><div><span></span><small></small></div>'
+    card.firstChild.src=r.url
+    card.querySelector('span').textContent=label(r.category)+'   '+r.subject
+    card.querySelector('small').textContent=describe(r)
+    card.onclick=()=>openPhoto(r)
+    return card
+  }))
+}
+function filter(){page=0;render()}
+$('form').oninput=filter
+$('#reset').onclick=()=>{$('form').reset();category='';filter()}
+$('#prev').onclick=()=>{page--;render()}
+$('#next').onclick=()=>{page++;render()}
+async function refresh(){
+  try{
+    const res=await fetch('/inventory')
+    if(!res.ok) throw Error()
+    const raw=await res.text()
+    if(raw!==previous){
+      const data=JSON.parse(raw)
+      rows=data.rows
+      $('nav').replaceChildren(...['',...data.categories].map((key,i)=>{
+        const btn=document.createElement('button')
+        const total=key?rows.filter(r=>r.category===key).length:rows.length
+        btn.value=key
+        btn.textContent=label(key)
+        btn.insertAdjacentHTML('beforeend','<strong>'+total+'</strong><meterbar><i></i></meterbar>')
+        btn.style.setProperty('--tone',colors[i])
+        btn.querySelector('i').style.width=100*total/(rows.length||1)+'%'
+        btn.onclick=()=>{category=key;filter()}
+        return btn
+      }))
+      render()
+      previous=raw
+    }
+    $('#status').textContent='Auto refresh on'
+  }catch{
+    $('#status').textContent='Refresh failed'
+  }finally{setTimeout(refresh,5000)}
+}
+refresh()
+</script>
+</html>

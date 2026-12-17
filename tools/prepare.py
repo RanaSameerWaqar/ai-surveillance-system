@@ -39,7 +39,7 @@ def fetch(name, url):
 # Perform network operations only on direct invocation.
 if __name__ == "__main__":
     # Verify the optional phone and pose networks.
-    from tools.call_models import install
+    from tools.phone_models import install
     # Verify phone and pose networks.
     install()
     # Retrieve NanoDet for general detection.

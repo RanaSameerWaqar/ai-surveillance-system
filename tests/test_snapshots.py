@@ -158,18 +158,15 @@ class SnapshotTests(unittest.TestCase):
             # Route to the phone use folder.
             self.assertEqual(paths[0].parent.name,"phone_use")
 
-    # Distinguish hand gestures from phone evidence.
     @patch("surveillance.monitor.cv2.dnn.readNet")
-    def test_hand_alone_does_not_trigger_capture(self, _):
-        # Build a fresh monitor.
+    def test_phone_positions_share_one_timer(self, _):
         app = Monitor()
-        # Isolate the gesture logic.
         app.models.clear()
-        # Mark a raised wrist only.
-        app.raised = {0}
-        # Provide a body without a phone.
-        with patch.object(app,"detect",return_value=([[0,0,80,100]],[])):
-            # Process the unsupported gesture.
-            app.analyze(self.frame,0)
-            # Require an empty snapshot queue.
-            self.assertEqual(app.events,[])
+        person = [0,0,80,100]
+        for i, device in enumerate(([20,55,10,20], [65,5,10,20])):
+            with patch.object(app, "detect", return_value=([person],[device])):
+                for t in (0,.2,.45):
+                    app.analyze(self.frame, i*.6+t)
+                self.assertEqual([e.category for e in app.events], ["phone_use"])
+                self.assertEqual(len(self.save(i*.6+t, *app.events)), 1-i)
+        self.assertEqual(CATEGORIES, ("phone_use", "smoking", "fighting"))

@@ -52,7 +52,7 @@ For console output without a preview window, add the headless option.
 
 ## Event snapshots
 
-The monitor creates the four folders below automatically. To clear saved photos, stop the monitor and remove the JPEG files inside those folders. The folders can stay in place. The standalone crop extractor writes to its own output folder and is independent of the monitor.
+The monitor creates the three folders below automatically. To clear saved photos, stop the monitor and remove the JPEG files inside those folders. The folders can stay in place. The standalone crop extractor writes to its own output folder and is independent of the monitor.
 
 The public photos in `data/evaluation/` are labeled inputs for the accuracy checker. Running the checker does not open the webcam or save event photos.
 
@@ -61,11 +61,10 @@ The monitor saves a full-frame JPEG on the first qualifying alert and again afte
 | Folder under the project root | Trigger |
 | --- | --- |
 | `avidence/phone_use/` | Sustained possible phone use |
-| `avidence/phone_at_ear/` | A possible phone at the ear or a detected raise to the ear |
 | `avidence/smoking/` | Sustained possible smoking |
 | `avidence/fighting/` | Possible fight, with one timer for the whole scene |
 
-Brief phone proximity and a hand near the ear alone do not trigger photos. The image caption includes the event, track or scene, and date and time. Cameras use the computer's local clock at frame acquisition. Recorded files use elapsed video time for cooldowns. Without a known recording start, the caption marks the review date and video offset. To show the original event date, supply the actual first-frame timestamp. The following example enables snapshot saving. Replace the timestamp with the actual start of your recording.
+Brief phone proximity and hand movements alone do not trigger photos. The image caption includes the event, track or scene, and date and time. Cameras use the computer's local clock at frame acquisition. Recorded files use elapsed video time for cooldowns. Without a known recording start, the caption marks the review date and video offset. To show the original event date, supply the actual first-frame timestamp. The following example enables snapshot saving. Replace the timestamp with the actual start of your recording.
 
 ~~~powershell
 .\.runtime\Scripts\python.exe -m surveillance.monitor --source data/examples/validation.mp4 --recording-start "2026-12-16T09:00:00+05:00"
@@ -125,21 +124,10 @@ The smoking test uses whole images, while the live monitor uses crops. The fight
 The monitor combines NanoDet-Plus with the [YOLO11n detector and pose models](https://huggingface.co/unileon-robotics/YOLO11-ONNX/tree/main). The auxiliary ONNX exports are marked AGPL-3.0 and use 480 by 640 input. To restore missing auxiliary files, run the following from the project root.
 
 ~~~powershell
-.\.runtime\Scripts\python.exe -m tools.call_models
+.\.runtime\Scripts\python.exe -m tools.phone_models
 ~~~
 
-The secondary detector uses 0.18 for ordinary phones and accepts weaker proposals down to 0.08 with supporting ear geometry. When no strong phone is found, a MobileNetV2 classifier checks up to five NanoDet candidates. Duplicate person boxes that overlap a phone are filtered using body landmarks. The added networks increase CPU load and can reduce frame rate.
-
-| Preview label | Meaning |
-| --- | --- |
-| phone | A cyan box marks the device. |
-| hand near ear | A raised wrist is near the ear. There is insufficient evidence for a phone alert. |
-| possible phone at ear | Phone and ear geometry persist across frames. A cropped wrist is allowed when the device covers a visible ear. |
-| possible phone raised to ear | The same track recently had a phone lower down, followed by a device or raised wrist at the ear. |
-
-A phone at the ear does not establish an active call. The rise rule uses a short history on the same temporary person track. It can miss fast movements or mistake a separate gesture for a phone being raised.
-
-The three manually labeled photos yielded two matched phone boxes out of two and eight matched people out of nine at 0.50 IoU. On the 20-image comparison set the combined monitor flagged 7 of 10 positive images and 2 of 10 negative images, with 2 matched phone boxes. See reports/phone_combined.json. The separate training benchmark below evaluates the original crop classifier only.
+The secondary detector uses a confidence threshold of 0.18. A visible phone consistently associated with one person triggers possible phone use at any supported upper body position. Moving the device from chest to head keeps the same capture timer. A phone alone cannot establish what the person is doing.
 
 The classifier used 96 images for training and 24 for validation from [IITR on Kaggle](https://www.kaggle.com/datasets/lakshyataragi/mobilephoneusagedatasetiitr). Another 30 development images informed the choice of method. On 20 additional images, the original detector flagged 0 of 10 positive images and 1 of 10 negatives. The new version flagged 4 positives and 2 negatives. Only 2 of 10 labeled boxes matched at 0.50 IoU. Some annotations include hands. The sample favors small files and may include related scenes. Actual phone use requires separate activity labels.
 
@@ -200,3 +188,11 @@ To rebuild the sample archives, run `python -m tools.subset smoking 100` and `py
 <div align="center">
   <strong><a href="https://primevertexstudio.com/">Prime Vertex Studio</a></strong>
 </div>
+
+## Evidence dashboard
+
+Double click Dashboard.cmd to open the local dashboard. Keep its console open.
+Run Run.cmd separately to capture new snapshots. The dashboard reads the three
+category folders in avidence every five seconds. Select a category to filter
+the gallery. Open a photo to review its annotations or download the original.
+Press Ctrl+C in the dashboard console to stop the server.

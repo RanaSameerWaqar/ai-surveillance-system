@@ -41,3 +41,18 @@ class PhoneTests(unittest.TestCase):
             frame = cv2.imread(str(DATA / "evaluation" / (stem + ".jpg")))
             # Compare phone presence with the expected label.
             self.assertEqual(bool(app.detect(frame)[1]), expected)
+
+
+class PhoneSceneTest(unittest.TestCase):
+    # Check a real close-up when weights are installed.
+    @unittest.skipUnless(all((MODELS / f).exists() for f in
+        ("yolo11n.onnx","yolo11n-pose.onnx","detector.onnx","features.onnx")), "models missing")
+    def test_phone_alone_is_not_a_person(self):
+        # Use a photo containing only a phone.
+        photo = DATA/"evaluation"/"1512941937669-90a1b58e7e9c.jpg"
+        # Run the full detector pair.
+        people,phones = Monitor().detect(cv2.imread(str(photo)))
+        # Require a visible phone detection.
+        self.assertTrue(phones)
+        # Ensure the device does not become a person.
+        self.assertFalse(people)
