@@ -56,6 +56,11 @@ main{padding:24px 0}
 header div{font-size:16px;gap:8px}
 #status{font-size:12px}
 }
+#camera{margin-top:22px}
+#cameraStatus{font-weight:500;color:#126961}
+#preview{display:block;width:100%;max-height:55vh;object-fit:contain;background:#10243b;border-radius:8px;margin-top:16px}
+#preview[hidden]{display:none}
+#alerts{font-weight:500}
 </style>
 <header><div>
 <svg width="34" height="34" viewBox="0 0 34 34" fill="none" stroke="#65dfcc" stroke-width="3" aria-hidden="true">
@@ -65,6 +70,11 @@ Surveillance <span id="status" role="status">Connecting</span></div></header>
 <main>
 <h1>Evidence dashboard</h1>
 <p>Review saved snapshots from camera and video sessions.</p>
+<section id="camera" hidden>
+<div class="row"><h2 id="cameraName">Camera</h2><span id="cameraStatus" role="status"></span></div>
+<img id="preview" alt="Live camera with AI detections" hidden>
+<p id="alerts"></p>
+</section>
 <nav aria-label="Filter by category"></nav>
 <section>
 <div class="row"><h2>Snapshot library</h2><span id="count"></span></div>
@@ -170,5 +180,34 @@ async function refresh(){
   }finally{setTimeout(refresh,5000)}
 }
 refresh()
+async function live(){
+  const preview=$('#preview')
+  let delay=1200
+  try{
+    const res=await fetch('/live',{headers:{'X-Local-Viewer':'1'},cache:'no-store'})
+    if(res.status===204) return
+    if(!res.ok) throw Error()
+    const info=JSON.parse(res.headers.get('X-Camera'))
+    const frame=await res.blob()
+    $('#camera').hidden=false
+    $('#cameraName').textContent=info.name
+    $('#cameraStatus').textContent=info.status
+    $('#alerts').textContent=info.alerts.join(', ') || (frame.size?'No active alerts':'')
+    preview.hidden=!frame.size
+    if(frame.size){
+      const old=preview.src
+      preview.src=URL.createObjectURL(frame)
+      URL.revokeObjectURL(old)
+      delay=150
+    }
+    $('#hint').textContent=rows.length?$('#hint').textContent:'Saved photos will appear here automatically.'
+  }catch{
+    preview.hidden=true
+    $('#cameraStatus').textContent='Dashboard connection lost'
+    $('#alerts').textContent=''
+  }
+  setTimeout(live,document.hidden?3000:delay)
+}
+live()
 </script>
 </html>

@@ -1,0 +1,154 @@
+# Local Hikvision setup
+
+The dashboard can process one authorized recorder channel on this computer.
+It uses the existing Python, OpenCV and NumPy environment. No recorder
+settings are changed. Keep the recorder and computer on a trusted private
+network. RTSP over TCP does not encrypt video. Do not forward ports or
+publish the dashboard. Anyone with access to this local desktop or its
+loopback service may be able to view images. Use a trusted single user host.
+
+## Private settings
+
+1. Ask the recorder administrator for a dedicated read only account restricted
+   to live viewing on the required channel. Confirm the RTSP port and channel.
+   Do not use an administrator account. The application cannot verify the
+   privileges assigned by the recorder.
+2. Open PowerShell in the folder containing Dashboard.cmd. For a fresh
+   checkout follow the model setup in README.md and run the following.
+
+~~~powershell
+python -m venv .runtime
+.\.runtime\Scripts\python.exe -m pip install -r requirements.txt
+if (!(Test-Path .env.camera)) { Copy-Item .env.camera.example .env.camera }
+~~~
+
+3. Edit only the root .env.camera in a local editor. This computer already
+   has a disabled copy. Restrict access to your Windows account using file
+   properties and keep it outside shared storage. Use UTF8 text with one
+   KEY=value per line. Values are literal. Do not add quotes, inline comments,
+   spaces around the equals sign or URL encoding. Special characters including
+   #, = and @ are handled by the loader. Restart the dashboard after edits.
+
+| Setting | Value |
+| --- | --- |
+| CAMERA_ENABLED | Set true after filling in private values. Set false to disable. |
+| CAMERA_NAME | Public display label with letters, numbers and spaces. Never include sensitive details. |
+| CAMERA_IP | Recorder IP address alone, without scheme, brackets or port. |
+| CAMERA_PORT | Recorder RTSP port, commonly 554. |
+| CAMERA_USERNAME | Dedicated live viewer account. |
+| CAMERA_PASSWORD | Literal password on one line. |
+| CAMERA_CHANNEL | Recorder channel number followed by 01 for main or 02 for substream. |
+| CAMERA_PROTOCOL | rtsp |
+| CAMERA_RTSP_PATH | Keep /Streaming/Channels/{channel} including the braces. |
+| CAMERA_TRANSPORT | tcp by default. Use udp only if needed on a trusted network. |
+| CAMERA_RECONNECT_DELAY | Initial retry delay in whole seconds from 1 to 3600. Default 10. |
+
+Channel 1 uses 101 for main and 102 for substream. Channel 2 uses 201 and
+202. Start with the substream to reduce CPU load. Confirm the numbering
+with the [Hikvision RTSP guide](https://supportusa.hikvision.com/support/solutions/articles/17000129064-how-do-i-get-my-rtsp-stream-).
+The backend constructs the address internally. Never paste an authenticated
+address into a launcher, browser, command line, screenshot or support ticket.
+Verify that the recorder image itself contains no sensitive text overlays.
+
+## Test and start
+
+Close the dashboard server first. Use Ctrl+C in its console. Closing a tab
+leaves the server and detection running.
+
+~~~powershell
+.\.runtime\Scripts\python.exe check_camera.py
+~~~
+
+The test checks the configuration, probes the TCP port, opens the stream
+with the configured account, decodes one frame and runs Monitor.analyze.
+It does not save images. A decoded frame verifies usable access. OpenCV
+cannot distinguish every account failure from a wrong path or unsupported
+stream, or prove that anonymous viewing is disabled. Exit code zero means
+the analysis call completed. Check model loading messages for missing optional
+weights. This check does not measure accuracy or confirm temporal alerts.
+
+~~~powershell
+.\Dashboard.cmd
+~~~
+
+The browser opens on loopback. Check the display name, Connected status,
+moving image and detection boxes. The dashboard process owns the recorder
+connection. Opening multiple tabs shares the processed frame. Use one
+dashboard instance. Run.cmd remains available for webcam and file use.
+You do not need to start it for CCTV.
+
+~~~powershell
+.\Run.cmd
+.\Run.cmd data\examples\validation.mp4
+~~~
+
+The backend uses the latest available frame, so slower inference can skip
+frames. The local preview refreshes up to about six times per second and
+is limited to 1280 pixels wide. The capture reader supports frames up to
+4096 times 2160 pixels. Detection and saved evidence use source resolution.
+Alerts use the existing thresholds. The existing snapshot writer saves
+annotated JPEGs under avidence in phone_use, smoking and fighting. The
+computer clock supplies live timestamps. No continuous recording is created.
+A reconnect starts a new tracking session and resets cooldowns. The library
+refreshes every five seconds and includes snapshots from all local sources.
+
+## Git and local privacy
+
+~~~powershell
+git check-ignore .env.camera .env recordings/test.mp4 screenshots/test.jpg logs/test.log
+git ls-files -- .env.camera .env recordings screenshots avidence logs
+git status --short --untracked-files=all
+~~~
+
+The first command should list the private paths. The second should print
+nothing. The public .env.camera.example should be available to Git.
+Review staged filenames with git diff --cached --name-only before pushing.
+Ignore rules do not protect files already tracked. If a private file shows
+up, remove only its index entry using its exact relative path, for example
+
+~~~powershell
+git rm --cached -- .env.camera
+git diff --cached --name-status
+~~~
+
+Keep the local copy private, commit the removal and ignore rules, and rotate
+exposed credentials immediately. Removing a tracked file does not erase
+history. Coordinate history cleanup with the repository owner and follow
+[GitHub guidance on sensitive data](https://docs.github.com/en/authentication/keeping-your-account-and-data-secure/removing-sensitive-data-from-a-repository).
+Keep backups, footage and diagnostics outside the repository. Never force
+add private files. Restrict access to saved images and apply your retention policy.
+
+## Troubleshooting
+
+| Symptom | Action |
+| --- | --- |
+| No camera panel | Check the filename, CAMERA_ENABLED and restart Dashboard.cmd. |
+| Check private camera settings | Check spelling, duplicate keys, channel suffix, literal path placeholder, port and label. |
+| Recorder unreachable | Verify authorized LAN access, routing, recorder power and RTSP port with the administrator. |
+| Stream unavailable | Stop the dashboard before repeated retries. Verify account permissions, channel, password and codec with the administrator. Test once before restarting. |
+| Waiting to reconnect | The worker releases the old stream and retries with increasing delays up to 64 times the initial delay, capped at one hour. Restore connectivity or restart after correction. |
+| Camera already in use | Stop the previous dashboard or test. The OS releases the lock on process exit. Do not delete an active lock. |
+| Capture stopped | Check OpenCV FFmpeg support and resolution. Try the substream and restart. |
+| AI processing failed | Verify model files, environment and write access to avidence. |
+| Slow or blank video | Try TCP and the substream. Check the installed decoder and CPU load. |
+| Missing snapshots | Check that alerts persist through confirmation, that the cooldown elapsed and that disk space is available. |
+
+Run offline regression tests with the following command.
+
+~~~powershell
+.\.runtime\Scripts\python.exe -m unittest discover -v
+~~~
+
+## Implementation map
+
+New files include .env.camera locally, .env.camera.example, surveillance/camera.py
+for configuration and isolated capture, surveillance/live.py for shared AI
+processing, check_camera.py, tests/test_camera.py and this guide. The worker
+uses a local OS lock and private process pipes. Native decoder errors are
+discarded. The dashboard receives only processed images and display metadata.
+
+Changes to surveillance/dashboard.py and surveillance/dashboard.html add the
+local live endpoint and optional preview. surveillance/monitor.py shares its
+drawing function. The monitor and surveillance/crops.py direct RTSP inputs
+to the private dashboard workflow. README.md links this guide and .gitignore
+excludes local settings and footage. No models or recorder settings are modified.

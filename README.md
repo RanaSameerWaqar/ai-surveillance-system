@@ -191,6 +191,8 @@ To rebuild the sample archives, run `python -m tools.subset smoking 100` and `py
 
 ## Evidence dashboard
 
+For an optional local Hikvision live view, follow the [camera setup guide](docs/camera.md).
+
 Double click Dashboard.cmd to open the local dashboard. Keep its console open.
 Run Run.cmd separately to capture new snapshots. The dashboard reads the three
 category folders in avidence every five seconds. Select a category to filter

@@ -587,7 +587,22 @@ class Monitor:
         return marks, fight
 
 
-# Start the camera or recorded-video loop.
+# Share annotations with the local dashboard.
+def draw_marks(frame, marks, writer, events, now):
+    for (x,y,w,h), label in sorted(marks, key=lambda mark: mark[1] == "phone"):
+        # Distinguish devices and alerts by color.
+        color = (255,210,0) if label == "phone" else (
+            (70,210,90) if label == "person" else (0,155,255))
+        # Outline the current detection.
+        cv2.rectangle(frame, (x,y), (x+w,y+h), color, 2)
+        # Keep labels above the frame boundary.
+        cv2.putText(frame, label, (x,max(18,y-6)), 0, .55, color, 2)
+    # Keep countdowns out of the stored review image.
+    if writer is not None:
+        # Show the time until the next eligible snapshot.
+        writer.draw_timers(frame, events, now)
+
+
 def main():
     # Collect runtime settings.
     parser = argparse.ArgumentParser()
@@ -607,6 +622,8 @@ def main():
                         help="Original video start in ISO format, including UTC offset if known")
     # Parse before opening devices.
     args = parser.parse_args()
+    if args.source.lower().startswith(("rtsp://", "rtsps://")):
+        parser.error("For private RTSP input use .env.camera and Dashboard.cmd")
     # Distinguish local playback from live streams.
     file = Path(args.source).is_file() if "://" not in args.source else False
     # Prevent invented recording times for live input.
@@ -680,19 +697,7 @@ def main():
             # Avoid GUI operations during headless inference.
             if not args.headless:
                 # Draw phones last to keep their boxes visible.
-                for (x,y,w,h), label in sorted(marks, key=lambda mark: mark[1] == "phone"):
-                    # Distinguish devices and alerts by color.
-                    color = (255,210,0) if label == "phone" else (
-                        (70,210,90) if label == "person" else (0,155,255))
-                    # Outline the current detection.
-                    cv2.rectangle(frame, (x,y), (x+w,y+h), color, 2)
-                    # Keep labels above the frame boundary.
-                    cv2.putText(frame, label, (x,max(18,y-6)), 0, .55, color, 2)
-                # Keep countdowns out of the stored review image.
-                if writer is not None:
-                    # Show the time until the next eligible snapshot.
-                    writer.draw_timers(frame, monitor.events, now)
-                # Create the window only after a successful read.
+                draw_marks(frame, marks, writer, monitor.events, now)
                 if index == 1:
                     # Allow resizing without stretching.
                     cv2.namedWindow(window, cv2.WINDOW_NORMAL | cv2.WINDOW_KEEPRATIO)

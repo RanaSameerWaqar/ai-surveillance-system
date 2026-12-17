@@ -133,6 +133,8 @@ def extract_video(source, output_dir, session_id=None, sample_interval=1.0):
     # Append metadata to a shared manifest.
     manifest_path = output_dir / "manifest.jsonl"
 
+    if source.lower().startswith(("rtsp://", "rtsps://")):
+        raise ValueError("For private RTSP input use .env.camera and Dashboard.cmd")
     # Convert decimal text to a camera index.
     capture_source = int(source) if source.isdecimal() else source
     # Open the source once.

@@ -6,6 +6,7 @@ import re
 from urllib.parse import quote, urlsplit
 import webbrowser
 
+from .live import LiveView
 from .paths import ROOT
 from .snapshots import CATEGORIES
 
@@ -49,8 +50,23 @@ class Viewer(BaseHTTPRequestHandler):
     def do_GET(self):
         if self.headers.get("Host") != f"127.0.0.1:{self.server.server_port}":
             return self.send_error(403)
+        if self.headers.get("Sec-Fetch-Site", "none") not in ("none", "same-origin"):
+            return self.send_error(403)
         route = urlsplit(self.path).path
-        if route == "/inventory":
+        live_info = None
+        if route == "/live":
+            if self.headers.get("X-Local-Viewer") != "1":
+                return self.send_error(403)
+            view = self.server.live
+            if view is None:
+                self.send_response(204)
+                self.send_header("Cache-Control", "no-store")
+                self.end_headers()
+                return
+            status, alerts, frame = view.state
+            live_info = json.dumps(dict(name=view.name, status=status, alerts=alerts))
+            data, mime = frame or b"", "image/jpeg"
+        elif route == "/inventory":
             rows = inventory(self.server.root)
             self.server.photos = {row["url"]: self.server.root / row["category"] / row["name"]
                                   for row in rows}
@@ -71,6 +87,10 @@ class Viewer(BaseHTTPRequestHandler):
             except OSError:
                 return self.send_error(404)
         self.send_response(200)
+        if live_info:
+            self.send_header("X-Camera", live_info)
+        self.send_header("Cross-Origin-Resource-Policy", "same-origin")
+        self.send_header("X-Frame-Options", "DENY")
         self.send_header("Content-Type", mime)
         self.send_header("Content-Length", str(len(data)))
         self.send_header("Cache-Control", "no-store")
@@ -81,6 +101,7 @@ class Viewer(BaseHTTPRequestHandler):
 
 def serve(root, port=0):
     server = ThreadingHTTPServer(("127.0.0.1", port), Viewer)
+    server.live = None
     server.root = root
     server.photos = {}
     return server
@@ -90,8 +111,13 @@ if __name__ == "__main__":
     with serve(ROOT / "avidence") as server:
         url = f"http://127.0.0.1:{server.server_port}"
         print("Dashboard", url, flush=True)
-        webbrowser.open(url)
+        view = LiveView()
         try:
+            if view.start():
+                server.live = view
+            webbrowser.open(url)
             server.serve_forever()
         except KeyboardInterrupt:
             pass
+        finally:
+            view.close()
