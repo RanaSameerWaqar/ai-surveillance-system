@@ -8,7 +8,7 @@ import cv2
 
 from . import camera, heads
 from .monitor import Monitor, draw_marks
-from .snapshots import SnapshotWriter
+from .snapshots import Event, SnapshotWriter
 
 
 class LiveView:
@@ -73,6 +73,8 @@ class LiveView:
 
     def receive(self):
         retry = False
+        startup_saved = False
+        retry_at = 0.
         try:
             with self.changed:
                 if self.closed:
@@ -96,11 +98,22 @@ class LiveView:
                             return
                         now = monotonic()
                         if not code:
-                            self.pending = (self.generation, frame, now, datetime.now().astimezone())
+                            stamp = datetime.now().astimezone()
+                            self.pending = (self.generation, frame, now, stamp)
                         if self.pending is None:
                             continue
                         self.display = (self.generation, frame, now, self.pending[1].shape)
                         self.changed.notify_all()
+                    # Publish one startup photo per launch, independent of model loading.
+                    if not code and not startup_saved and now >= retry_at:
+                        retry_at = now + 5
+                        try:
+                            startup_saved = bool(SnapshotWriter().save(
+                                frame, [Event("startup", "Camera startup")], now, stamp, "Live"))
+                        except OSError:
+                            startup_saved = False
+                        print("Startup snapshot saved" if startup_saved else
+                              "Startup snapshot failed. Retrying in five seconds", flush=True)
         except Exception:
             pass
         if not self.closed:
@@ -191,6 +204,8 @@ class LiveView:
     def analyze(self):
         session = last = None
         try:
+            # Warm up while the recorder connects so early alerts can be processed.
+            monitor = Monitor(track_max_age=2.5, confirmation_gap=1.8, live=True)
             while True:
                 with self.changed:
                     self.changed.wait_for(lambda: self.closed or
@@ -200,7 +215,8 @@ class LiveView:
                     last = self.pending
                     generation, frame, now, stamp = last
                 if session != generation:
-                    monitor = Monitor(track_max_age=2.5, confirmation_gap=1.8, live=True)
+                    if session is not None:
+                        monitor = Monitor(track_max_age=2.5, confirmation_gap=1.8, live=True)
                     writer = SnapshotWriter()
                     session = generation
                     # Load models once, then skip frames from startup.

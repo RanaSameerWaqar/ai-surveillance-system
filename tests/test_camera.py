@@ -251,3 +251,18 @@ class CameraTests(unittest.TestCase):
                 self.assertIsNotNone(cv2.imread(str(self.root/"phone_use"/row["name"])))
             finally:
                 view.close()
+
+    def test_first_frame_saved_once_even_after_reconnect(self):
+        from surveillance.snapshots import SnapshotWriter
+        from surveillance.dashboard import inventory
+        first = np.full((240,320,3), 80, np.uint8)
+        later = np.zeros_like(first)
+        stream = [(camera.CONNECTING,None),(0,first),(0,later),
+                  (camera.LOST,None),(camera.CONNECTING,None),(0,later)]
+        with patch("surveillance.live.SnapshotWriter", return_value=SnapshotWriter(self.root)), patch(
+                "surveillance.camera.start_capture"), patch("surveillance.camera.packets",return_value=stream):
+            LiveView().receive()
+        row, = inventory(self.root)
+        self.assertEqual(row["category"],"startup")
+        image = cv2.imread(str(self.root/"startup"/row["name"]))
+        self.assertAlmostEqual(float(image[-10:].mean()),80,delta=2)

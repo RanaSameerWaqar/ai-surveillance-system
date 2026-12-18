@@ -11,13 +11,14 @@ from .live import LiveView
 from .paths import ROOT
 from .snapshots import CATEGORIES
 
+LIBRARY = CATEGORIES + ("startup",)
 ASSETS = ROOT / "surveillance"
 FORMAT = "%Y-%m-%d_%H-%M-%S_%f"
 
 
 def inventory(root):
     rows = []
-    for category in CATEGORIES:
+    for category in LIBRARY:
         folder = root / category
         if not folder.is_dir() or folder.resolve() != root.resolve() / category:
             continue
@@ -111,7 +112,7 @@ class Viewer(BaseHTTPRequestHandler):
             rows = inventory(self.server.root)
             self.server.photos = {row["url"]: self.server.root / row["category"] / row["name"]
                                   for row in rows}
-            data = json.dumps(dict(categories=CATEGORIES, rows=rows, revision=revision(rows))).encode()
+            data = json.dumps(dict(categories=LIBRARY, rows=rows, revision=revision(rows))).encode()
             mime = "application/json"
         else:
             if route == "/":

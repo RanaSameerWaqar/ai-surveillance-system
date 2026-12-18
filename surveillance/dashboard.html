@@ -21,7 +21,7 @@ button,input,select,a{font:inherit;color:inherit;background:white;border:1px sol
 button,a,select{cursor:pointer;font-weight:500;text-decoration:none}
 button:hover,a:hover,select:hover{border-color:#13867d}
 :focus-visible{outline:3px solid #339ef2}
-nav{display:grid;grid-template-columns:repeat(4,1fr);margin:28px 0}
+nav{display:grid;grid-template-columns:repeat(5,1fr);margin:28px 0}
 nav button{padding:20px;text-align:left;border-radius:14px;border-color:#dce4ec}
 nav button[aria-pressed=true],a{color:white;background:#143553;border-color:#143553}
 strong{display:block;font-size:33px;margin:12px 0}
@@ -118,7 +118,7 @@ Surveillance <span id="status" role="status">Connecting</span></div></header>
 <script>
 const $ = selector => document.querySelector(selector)
 const label = key => key ? key[0].toUpperCase()+key.slice(1).replaceAll('_',' ') : 'All snapshots'
-const colors=['#54d4bf','#368edb','#e99b35','#de6473']
+const colors=['#54d4bf','#368edb','#e99b35','#de6473','#7765bb']
 const size=24
 let rows=[], category='', page=0, previous=''
 function describe(r){
