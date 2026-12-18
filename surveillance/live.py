@@ -200,7 +200,7 @@ class LiveView:
                     last = self.pending
                     generation, frame, now, stamp = last
                 if session != generation:
-                    monitor = Monitor(track_max_age=2., confirmation_gap=1.2, live=True)
+                    monitor = Monitor(track_max_age=2.5, confirmation_gap=1.8, live=True)
                     writer = SnapshotWriter()
                     session = generation
                     # Load models once, then skip frames from startup.
@@ -214,7 +214,11 @@ class LiveView:
                     labels.append("Possible fight")
                 if generation != self.generation or self.closed:
                     continue
-                writer.save(frame, monitor.events, now, stamp, "Live")
+                eligible = {(e.category, e.track) for e in monitor.events
+                            if writer.next_allowed.get((e.category, e.track), 0) <= now}
+                saved = writer.save(frame, monitor.events, now, stamp, "Live")
+                if len(saved) < len(eligible):
+                    labels.append("Snapshot save failed")
                 with self.changed:
                     if generation != self.generation or self.closed:
                         continue

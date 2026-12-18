@@ -437,7 +437,7 @@ class Monitor:
         # Keep smoking streaks separate.
         self.smoking = Confirmation(confirmation_gap)
         # Keep phone handling history per person.
-        self.handling = phone.Handling(track_max_age if live else confirmation_gap)
+        self.handling = phone.Handling(track_max_age if live else confirmation_gap, window=5 if live else 4)
         self.last_devices = []
         self.workspaces = []
         self.scan_index = 0

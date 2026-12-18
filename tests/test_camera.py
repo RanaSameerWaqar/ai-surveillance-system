@@ -212,3 +212,42 @@ class CameraTests(unittest.TestCase):
         frames = list(camera.packets(child))
         self.assertEqual([code for code,frame in frames],[0,camera.PREVIEW])
         self.assertEqual(frames[0][1].shape,(2,2,3))
+
+    def test_live_automatic_phone_snapshot(self):
+        from surveillance.monitor import Monitor
+        from surveillance.snapshots import SnapshotWriter
+        from surveillance.dashboard import inventory
+
+        with patch("surveillance.monitor.cv2.dnn.readNet"):
+            monitor = Monitor(track_max_age=2.5, confirmation_gap=1.8, live=True)
+        monitor.models.clear()
+        person = [0, 0, 100, 200]
+        points = np.zeros((17,3), np.float32)
+        points[5:7] = [(30,40,1),(70,40,1)]
+        points[7] = (40,100,1)
+        points[9] = (45,62,1)
+        monitor.poses = {tuple(person):points}
+        writer = SnapshotWriter(self.root)
+        (self.root / "phone_use").rmdir()
+        view = LiveView()
+        frame = np.zeros((360,640,3), np.uint8)
+        with patch("surveillance.live.Monitor", return_value=monitor), patch(
+                "surveillance.live.SnapshotWriter", return_value=writer), patch.object(
+                monitor, "detect") as detect:
+            worker = Thread(target=view.analyze, daemon=True)
+            view.threads.append(worker)
+            worker.start()
+            try:
+                for i in range(6):
+                    detect.return_value = ([person], [] if i in (1,3) else [[40,50,10,10]])
+                    with view.changed:
+                        view.pending = (0,frame,i*.7,datetime.now().astimezone())
+                        view.changed.notify_all()
+                        self.assertTrue(view.changed.wait_for(
+                            lambda: view.overlay is not None and view.overlay[0] == i*.7, 3))
+                    self.assertEqual(len(inventory(self.root)), int(i>=4))
+                row, = inventory(self.root)
+                self.assertEqual(row["category"],"phone_use")
+                self.assertIsNotNone(cv2.imread(str(self.root/"phone_use"/row["name"])))
+            finally:
+                view.close()

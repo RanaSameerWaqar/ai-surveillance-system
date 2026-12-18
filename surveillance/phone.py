@@ -242,7 +242,8 @@ def grip(points, box):
 
 class Handling:
     """Confirm repeated hand and device observations for the same person."""
-    def __init__(self, gap):
+    def __init__(self, gap, window=4):
+        self.window = window
         self.gap = gap
         self.history = {}
 
@@ -268,7 +269,7 @@ class Handling:
         for tid in poses.keys() | self.history.keys():
             history = self.history.get(tid, [])
             if tid not in candidates:
-                if history and history[-1][1] is not None:
+                if history and any(row[1] is not None for row in history[-(self.window-3):]):
                     history.append((now, None, False))
                 else:
                     self.history.pop(tid, None)
@@ -277,7 +278,7 @@ class Handling:
             index, current = candidates[tid]
             moving = False
             if history:
-                previous = history[-1][1] or history[-2][1]
+                previous = next(g for _,g,_ in reversed(history) if g is not None)
                 travel = current.center - previous.center
                 if previous.side != current.side or np.linalg.norm(travel)>1.25*current.span:
                     history = []
@@ -287,12 +288,12 @@ class Handling:
                               np.linalg.norm(travel-(current.hand-previous.hand))<.12*current.span)
 
             # Retain the start time even at high input frame rates. Test grip
-            # evidence on the most recent four samples, allowing one dropout.
+            # evidence in a bounded window with at least three device sightings.
             history.append((now, current, current.held or moving))
-            if len(history)>5:
-                history = history[:1]+history[-4:]
+            if len(history)>self.window+1:
+                history = history[:1]+history[-self.window:]
             self.history[tid] = history
-            recent = history[-4:]
+            recent = history[-self.window:]
             if (now-history[0][0]>=.4 and sum(g is not None for _,g,_ in recent)>=3
                     and sum(active for _,_,active in recent)>=2):
                 confirmed[index] = tid

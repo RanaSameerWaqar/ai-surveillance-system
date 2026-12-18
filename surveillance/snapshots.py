@@ -19,7 +19,7 @@ import cv2
 from .paths import ROOT
 
 
-# Declare the four output folders.
+# Automatic event categories.
 CATEGORIES = ("phone_use", "smoking", "fighting")
 
 
@@ -186,6 +186,9 @@ class SnapshotWriter:
                     # Use the same error path as a failed disk write.
                     raise OSError("JPEG encoding failed")
                 # Publish only fully written files, including on Unicode Windows paths.
+                path.parent.mkdir(parents=True, exist_ok=True)
+                if path.parent.resolve() != self.root.resolve() / event.category:
+                    raise OSError("Invalid evidence directory")
                 temp.write_bytes(data.tobytes())
                 # Expose the finished JPEG atomically.
                 temp.replace(path)

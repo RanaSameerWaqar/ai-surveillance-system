@@ -139,3 +139,12 @@ class OccludedPersonTests(unittest.TestCase):
         self.assertEqual(detector.scan(frame,1),[(782,280,36,40)])
         net.forward.return_value = np.zeros((1,5,1),np.float32)
         self.assertEqual(detector.scan(frame,1),[])
+
+    def test_live_phone_with_two_intermittent_misses(self):
+        from surveillance.phone import Handling
+        handling = Handling(2.5,window=5)
+        p = pose()
+        p[9,:2] = (70,70)
+        for i in range(5):
+            result = handling.update({1:p},[] if i%2 else [[65,50,10,20]],[],i*.7)
+            self.assertEqual(bool(result),i==4)

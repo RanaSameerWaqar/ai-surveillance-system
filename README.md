@@ -92,7 +92,7 @@ The monitor processes frames locally, draws detection boxes, and prints the fram
 | Possible smoking | A classifier scores the upper-body crop using [MobileNetV2](https://github.com/onnx/models/tree/main/validated/vision/classification/mobilenet) features. | Check for a visible cigarette. Eating and similar gestures can trigger alerts. |
 | Possible fight | A scene classifier compares features from five frames sampled about 250 milliseconds apart. | Review the whole interaction. The training label covers a range of violent scenes. |
 
-Phone alerts require at least three device observations in four analyzed frames over at least 0.4 seconds, with handling cues in at least two. A phone lying near someone or an isolated hand gesture should not create a usage event. Smoking and fight alerts also check pose and motion when the pose model is available.
+Phone alerts require at least three device observations in five live camera frames or four analyzed file frames over at least 0.4 seconds, with handling cues in at least two. A phone lying near someone or an isolated hand gesture should not create a usage event. Smoking and fight alerts also check pose and motion when the pose model is available.
 
 Person tracks use temporary IDs local to each monitor instance; they are not employee identities and are not displayed. Live camera tracks are retained for 1.2 seconds and file tracks for 0.6 seconds after a missed detection, then expire; callers can configure this with `Monitor(track_max_age=seconds)`. Phone association uses current person detections only and is left unassigned when the nearest candidates are ambiguous. IDs may still switch when people overlap or remain occluded.
 
