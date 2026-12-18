@@ -61,6 +61,13 @@ header div{font-size:16px;gap:8px}
 #preview{display:block;width:100%;max-height:55vh;object-fit:contain;background:#10243b;border-radius:8px;margin-top:16px}
 #preview[hidden]{display:none}
 #alerts{font-weight:500}
+#removeAll{color:#ae2434;border-color:#edbac0}
+#removeAll:hover{background:#fff2f3}
+#removeAll:disabled{opacity:.5;cursor:default}
+#confirmDelete{max-width:440px;padding:26px}
+#confirmDelete .row{margin-top:24px;justify-content:flex-end}
+#deleteNow{color:white;background:#b42332;border-color:#b42332}
+#deleteStatus:empty{display:none}
 </style>
 <header><div>
 <svg width="34" height="34" viewBox="0 0 34 34" fill="none" stroke="#65dfcc" stroke-width="3" aria-hidden="true">
@@ -77,7 +84,8 @@ Surveillance <span id="status" role="status">Connecting</span></div></header>
 </section>
 <nav aria-label="Filter by category"></nav>
 <section>
-<div class="row"><h2>Snapshot library</h2><span id="count"></span></div>
+<div class="row"><h2>Snapshot library</h2><span id="count"></span><button id="removeAll" disabled>Delete all evidence</button></div>
+<p id="deleteStatus" role="status"></p>
 <form onsubmit="return false">
 <input type="search" id="search" placeholder="Search track, session or filename" aria-label="Search snapshots">
 <input type="date" aria-label="Filter by date" id="day">
@@ -101,6 +109,11 @@ Surveillance <span id="status" role="status">Connecting</span></div></header>
 <div class="row"><h2 id="title"></h2><button id="close">Close</button></div>
 <img id="full" alt="Snapshot unavailable">
 <div class="row"><div id="details"></div><a id="download">Download original</a></div>
+</dialog>
+<dialog id="confirmDelete" aria-labelledby="deleteTitle">
+<h2 id="deleteTitle">Delete all evidence?</h2>
+<p id="deleteText"></p>
+<div class="row"><button id="cancelDelete" autofocus>Cancel</button><button id="deleteNow">Delete permanently</button></div>
 </dialog>
 <script>
 const $ = selector => document.querySelector(selector)
@@ -152,14 +165,51 @@ $('form').oninput=filter
 $('#reset').onclick=()=>{$('form').reset();category='';filter()}
 $('#prev').onclick=()=>{page--;render()}
 $('#next').onclick=()=>{page++;render()}
+let revision, confirmedRevision, timer, request=0, deleting=false
+$('#removeAll').onclick=()=>{
+  confirmedRevision=revision
+  $('#deleteText').textContent='This permanently deletes '+rows.length+(rows.length===1?' photo':' photos')+
+    ' across all categories, including photos hidden by filters. Live capture will continue.'
+  $('#confirmDelete').showModal()
+}
+$('#cancelDelete').onclick=()=>$('#confirmDelete').close()
+$('#deleteNow').onclick=async()=>{
+  $('#confirmDelete').close()
+  deleting=true
+  $('#removeAll').disabled=true
+  $('#deleteStatus').textContent='Deleting photos'
+  try{
+    const res=await fetch('/delete-all',{method:'POST',headers:{'X-Local-Viewer':'1','X-Revision':confirmedRevision}})
+    if(res.status===409){
+      $('#deleteStatus').textContent='The library changed. Nothing was deleted. Check the new count and try again.'
+    }else{
+      if(!res.ok) throw Error()
+      const result=await res.json()
+      $('#deleteStatus').textContent='Deleted '+result.deleted+(result.deleted===1?' photo.':' photos.')+
+        (result.skipped?' Could not delete '+result.skipped+' photos.':'')
+      $('#full').removeAttribute('src')
+      $('#download').removeAttribute('href')
+      $('#reset').click()
+    }
+  }catch{
+    $('#deleteStatus').textContent='Could not verify deletion. Check the refreshed library.'
+  }finally{
+    deleting=false
+    refresh()
+  }
+}
 async function refresh(){
+  clearTimeout(timer)
+  const current=++request
   try{
     const res=await fetch('/inventory')
     if(!res.ok) throw Error()
     const raw=await res.text()
+    if(current!==request) return
     if(raw!==previous){
       const data=JSON.parse(raw)
       rows=data.rows
+      revision=data.revision
       $('nav').replaceChildren(...['',...data.categories].map((key,i)=>{
         const btn=document.createElement('button')
         const total=key?rows.filter(r=>r.category===key).length:rows.length
@@ -174,34 +224,38 @@ async function refresh(){
       render()
       previous=raw
     }
+    $('#removeAll').disabled=deleting||!rows.length
     $('#status').textContent='Auto refresh on'
   }catch{
     $('#status').textContent='Refresh failed'
-  }finally{setTimeout(refresh,5000)}
+  }finally{if(current===request) timer=setTimeout(refresh,5000)}
 }
 refresh()
+let lastFrame=""
 async function live(){
   const preview=$('#preview')
   let delay=1200
   try{
-    const res=await fetch('/live',{headers:{'X-Local-Viewer':'1'},cache:'no-store'})
+    const res=await fetch('/live',{headers:{'X-Local-Viewer':'1','X-After':lastFrame},cache:'no-store',signal:AbortSignal.timeout(4500)})
     if(res.status===204) return
     if(!res.ok) throw Error()
     const info=JSON.parse(res.headers.get('X-Camera'))
     const frame=await res.blob()
+    lastFrame=res.headers.get('X-Frame') || ""
     $('#camera').hidden=false
     $('#cameraName').textContent=info.name
     $('#cameraStatus').textContent=info.status
-    $('#alerts').textContent=info.alerts.join(', ') || (frame.size?'No active alerts':'')
+    $('#alerts').textContent=info.alerts.join(', ') || (info.status==='Connected'?'No active alerts':'')
     preview.hidden=!frame.size
     if(frame.size){
       const old=preview.src
       preview.src=URL.createObjectURL(frame)
       URL.revokeObjectURL(old)
-      delay=150
+      delay=0
     }
     $('#hint').textContent=rows.length?$('#hint').textContent:'Saved photos will appear here automatically.'
   }catch{
+    lastFrame=""
     preview.hidden=true
     $('#cameraStatus').textContent='Dashboard connection lost'
     $('#alerts').textContent=''

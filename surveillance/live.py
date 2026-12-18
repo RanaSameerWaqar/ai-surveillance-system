@@ -1,11 +1,12 @@
-"""Share the latest analyzed camera image across all local viewers."""
+"""Capture, preview and analyze independently, keeping only the newest frame."""
+from dataclasses import replace
 from datetime import datetime
 from threading import Condition, Thread
 from time import monotonic
 
 import cv2
 
-from . import camera
+from . import camera, heads
 from .monitor import Monitor, draw_marks
 from .snapshots import SnapshotWriter
 
@@ -14,12 +15,18 @@ class LiveView:
     def __init__(self):
         self.changed = Condition()
         self.pending = None
+        self.display = None
+        self.overlay = None
+        self.heads = {}
+        self.serial = 0
+        self.preview_time = None
         self.generation = 0
         self.closed = False
         self.process = None
         self.name = "Camera"
         self.state = ("Starting", [], None)
         self.threads = []
+        self.metrics = {}
 
     def start(self):
         try:
@@ -30,7 +37,12 @@ class LiveView:
         if config is None:
             return False
         self.name = config.name
-        self.threads = [Thread(target=task, daemon=True) for task in (self.analyze, self.receive)]
+        # Leave CPU time for the decoder and browser on dual core machines.
+        cv2.setNumThreads(min(2, cv2.getNumThreads()))
+        tasks = [self.preview, self.analyze, self.receive]
+        if heads.MODEL.is_file():
+            tasks.append(self.scan_heads)
+        self.threads = [Thread(target=task, daemon=True) for task in tasks]
         for thread in self.threads:
             thread.start()
         return True
@@ -39,7 +51,25 @@ class LiveView:
         with self.changed:
             self.generation += 1
             self.pending = None
-            self.state = (message, [], None)
+            self.display = None
+            self.metrics = {}
+            self.heads = {}
+            self.overlay = None
+            self.preview_time = None
+            self.publish(message, [], None)
+
+    def publish(self, status, alerts, image):
+        # Called with the condition held.
+        self.state = status, alerts, image
+        self.serial += 1
+        self.changed.notify_all()
+
+    def latest(self, after):
+        with self.changed:
+            self.changed.wait_for(lambda: self.closed or str(self.serial) != after, timeout=1)
+            if self.preview_time is not None and monotonic()-self.preview_time > 2:
+                return self.serial, ("Waiting for camera frames", [], None)
+            return self.serial, self.state
 
     def receive(self):
         retry = False
@@ -49,7 +79,7 @@ class LiveView:
                     return
                 self.process = camera.start_capture()
             for code, frame in camera.packets(self.process):
-                if code:
+                if code not in (0, camera.PREVIEW):
                     message = camera.STATUS[code]
                     if code in (camera.BUSY, camera.INVALID):
                         self.disconnect(message)
@@ -64,8 +94,13 @@ class LiveView:
                     with self.changed:
                         if self.closed:
                             return
-                        self.pending = (self.generation, frame, monotonic(), datetime.now().astimezone())
-                        self.changed.notify()
+                        now = monotonic()
+                        if not code:
+                            self.pending = (self.generation, frame, now, datetime.now().astimezone())
+                        if self.pending is None:
+                            continue
+                        self.display = (self.generation, frame, now, self.pending[1].shape)
+                        self.changed.notify_all()
         except Exception:
             pass
         if not self.closed:
@@ -73,38 +108,127 @@ class LiveView:
             if self.process:
                 self.process.stdin.close()
 
-    def analyze(self):
+    def scan_heads(self):
         session = None
+        detector = heads.HeadDetector()
+        side = 0
+        while True:
+            with self.changed:
+                self.changed.wait_for(lambda: self.closed or self.pending is not None)
+                if self.closed:
+                    return
+                generation, frame, now, _ = self.pending
+            if session != generation:
+                detector.previous.clear()
+                session = generation
+            boxes = detector.scan(frame, side)
+            with self.changed:
+                if self.closed:
+                    return
+                if generation == self.generation:
+                    self.heads[side] = now,frame.shape,boxes
+                    side = 1-side
+                    self.changed.wait_for(lambda: self.closed or self.generation!=generation,
+                                          timeout=max(.8,1.8-(monotonic()-now)))
+
+    def preview(self):
+        last = None
+        while True:
+            with self.changed:
+                self.changed.wait_for(lambda: self.closed or
+                                      (self.display is not None and self.display is not last))
+                if self.closed:
+                    return
+                last = self.display
+                generation, frame, now, source_shape = last
+                overlay = self.overlay
+                scans = list(self.heads.values())
+            labels = []
+            status = "Connected"
+            people = []
+            unique = []
+            for t,shape,boxes in sorted(scans,reverse=True):
+                if source_shape==shape and now-t<5:
+                    for box in boxes:
+                        if not any(heads.same_head(box,b) for b in unique):
+                            unique.append(box)
+            shape = source_shape
+            scale = min(1., 960/shape[1])
+            if frame.shape[1] > 960:
+                frame = cv2.resize(frame, None, fx=scale, fy=scale, interpolation=cv2.INTER_LINEAR)
+            if overlay is not None and 0 <= now-overlay[0] <= 1.6 and shape == overlay[1]:
+                _, _, marks, fight, labels, events, writer = overlay
+                people = [b for b,label in marks if label!="phone"]
+                if scale < 1:
+                    def scaled(box):
+                        return tuple(round(v*scale) for v in box)
+                    marks = [(scaled(box), label) for box,label in marks]
+                    events = [replace(e, person=scaled(e.person)) if e.person else e for e in events]
+                else:
+                    # Detection and evidence always use the original pixels.
+                    frame = frame.copy()
+                draw_marks(frame, marks, writer, events, now)
+                if fight:
+                    cv2.putText(frame, "Possible fight", (12, 32), 0, .8, (0,0,255), 2)
+            else:
+                status = "Live video. Waiting for AI"
+                if scale == 1 and unique:
+                    frame = frame.copy()
+            partial = heads.extra_heads(people, unique)
+            for x,y,w,h in partial:
+                a,b,c,d = (round(v*scale) for v in (x,y,w,h))
+                cv2.rectangle(frame,(a,b),(a+c,b+d),(70,210,90),2)
+                cv2.putText(frame,"person",(a,max(13,b-4)),0,.42,(70,210,90),1,cv2.LINE_AA)
+            ok, jpeg = cv2.imencode(".jpg", frame, [cv2.IMWRITE_JPEG_QUALITY, 83])
+            if ok:
+                with self.changed:
+                    if generation == self.generation and not self.closed:
+                        self.preview_time = now
+                        self.metrics.update(visible_people=len(people)+len(partial),
+                                            partial_people=len(partial))
+                        self.publish(status, labels, jpeg.tobytes())
+
+    def analyze(self):
+        session = last = None
         try:
             while True:
                 with self.changed:
-                    self.changed.wait_for(lambda: self.closed or self.pending is not None)
+                    self.changed.wait_for(lambda: self.closed or
+                                          (self.pending is not None and self.pending is not last))
                     if self.closed:
                         return
-                    generation, frame, now, stamp = self.pending
-                    self.pending = None
+                    last = self.pending
+                    generation, frame, now, stamp = last
                 if session != generation:
-                    monitor = Monitor(track_max_age=1.2)
+                    monitor = Monitor(track_max_age=2., confirmation_gap=1.2, live=True)
                     writer = SnapshotWriter()
                     session = generation
+                    # Load models once, then skip frames from startup.
+                    with self.changed:
+                        if self.pending is not last:
+                            continue
+                started = monotonic()
                 marks, fight = monitor.analyze(frame, now)
-                labels = sorted({label for _, label in marks if label not in ("person", "phone")})
+                labels = sorted({label for _,label in marks if label not in ("person","phone")})
                 if fight:
                     labels.append("Possible fight")
-                if generation != self.generation:
+                if generation != self.generation or self.closed:
                     continue
                 writer.save(frame, monitor.events, now, stamp, "Live")
-                draw_marks(frame, marks, writer, monitor.events, now)
-                if fight:
-                    cv2.putText(frame, "Possible fight", (12, 32), 0, .8, (0,0,255), 2)
-                if frame.shape[1] > 1280:
-                    scale = 1280 / frame.shape[1]
-                    frame = cv2.resize(frame, None, fx=scale, fy=scale, interpolation=cv2.INTER_AREA)
-                ok, jpeg = cv2.imencode(".jpg", frame, [cv2.IMWRITE_JPEG_QUALITY, 85])
-                if ok:
-                    with self.changed:
-                        if generation == self.generation:
-                            self.state = ("Connected", labels, jpeg.tobytes())
+                with self.changed:
+                    if generation != self.generation or self.closed:
+                        continue
+                    self.metrics.update(people=len(monitor.poses),
+                                        phones=sum(label=="phone" for _,label in marks),
+                                        wrists=sum(int((k[9:11,2]>=.4).sum()) for k in monitor.poses.values()),
+                                        candidates=monitor.candidate_count,
+                                        verified_devices=len(monitor.last_devices),
+                                        grips=sum(h[-1][1] is not None for h in monitor.handling.history.values()),
+                                        computer_visible=bool(monitor.workspaces),
+                                        motion_samples=len(monitor.activity.observations),
+                                        motion_threshold=round(monitor.activity.threshold, 3),
+                                        inference_ms=round(1000*(monotonic()-started)))
+                    self.overlay = now, frame.shape, marks, fight, labels, tuple(monitor.events), writer
         except Exception:
             with self.changed:
                 self.closed = True

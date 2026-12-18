@@ -134,6 +134,15 @@ class SnapshotTests(unittest.TestCase):
                 # Exercise the writer directly.
                 SnapshotWriter(self.root,bad)
 
+    @staticmethod
+    def held_phone(app, device):
+        x,y,w,h = device
+        k = np.zeros((17,3),np.float32)
+        k[5:7] = [(20,40,1),(60,40,1)]
+        k[7] = [30,95,1]
+        k[9] = [x+w/2,y+h,1]
+        app.poses = {(0,0,80,100):k}
+
     # Test the interface between monitor and writer.
     @patch("surveillance.monitor.cv2.dnn.readNet")
     def test_only_sustained_alerts_create_stills(self, _):
@@ -141,6 +150,7 @@ class SnapshotTests(unittest.TestCase):
         app = Monitor()
         # Disable unrelated classifiers.
         app.models.clear()
+        self.held_phone(app,[20,20,10,20])
         # Feed the same body and phone three times.
         with patch.object(app, "detect", return_value=([[0,0,80,100]],[[20,20,10,20]])):
             # Span the confirmation interval.
@@ -164,9 +174,22 @@ class SnapshotTests(unittest.TestCase):
         app.models.clear()
         person = [0,0,80,100]
         for i, device in enumerate(([20,55,10,20], [65,5,10,20])):
+            self.held_phone(app, device)
             with patch.object(app, "detect", return_value=([person],[device])):
                 for t in (0,.2,.45):
                     app.analyze(self.frame, i*.6+t)
                 self.assertEqual([e.category for e in app.events], ["phone_use"])
                 self.assertEqual(len(self.save(i*.6+t, *app.events)), 1-i)
         self.assertEqual(CATEGORIES, ("phone_use", "smoking", "fighting"))
+
+    @patch("surveillance.monitor.cv2.dnn.readNet")
+    def test_slow_recorder_confirmation_and_gap_reset(self, _):
+        app = Monitor(track_max_age=1.2, confirmation_gap=1.2)
+        app.models.clear()
+        self.held_phone(app,[20,20,10,20])
+        with patch.object(app, "detect", return_value=([[0,0,80,100]], [[20,20,10,20]])):
+            for t in (0, .79, 2.1, 2.89, 3.68):
+                app.analyze(self.frame, t)
+                paths = self.save(t, *app.events)
+                self.assertEqual(len(paths), int(t == 3.68))
+            self.assertEqual(paths[0].parent.name, "phone_use")

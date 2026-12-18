@@ -88,11 +88,11 @@ The monitor processes frames locally, draws detection boxes, and prints the fram
 
 | Signal | What triggers it | What to review |
 | --- | --- | --- |
-| Possible phone use | [NanoDet-Plus](https://github.com/opencv/opencv_zoo/tree/main/models/object_detection_nanodet) finds a phone centered in the upper 80% of a person's box and associates it with the closest non-ambiguous current person track across multiple frames. | A nearby phone may belong to someone else. Check whether the person is handling it. |
+| Possible phone use | A detected device must stay close to a visible hand and show grip or coordinated motion on one tracked person. | Check the image for an actual device. A visible phone does not prove what its owner is doing. |
 | Possible smoking | A classifier scores the upper-body crop using [MobileNetV2](https://github.com/onnx/models/tree/main/validated/vision/classification/mobilenet) features. | Check for a visible cigarette. Eating and similar gestures can trigger alerts. |
 | Possible fight | A scene classifier compares features from five frames sampled about 250 milliseconds apart. | Review the whole interaction. The training label covers a range of violent scenes. |
 
-General phone proximity and smoking alerts require at least three consecutive detections over 0.4 seconds on overlapping person boxes. The fight alert applies to the entire scene.
+Phone alerts require at least three device observations in four analyzed frames over at least 0.4 seconds, with handling cues in at least two. A phone lying near someone or an isolated hand gesture should not create a usage event. Smoking and fight alerts also check pose and motion when the pose model is available.
 
 Person tracks use temporary IDs local to each monitor instance; they are not employee identities and are not displayed. Live camera tracks are retained for 1.2 seconds and file tracks for 0.6 seconds after a missed detection, then expire; callers can configure this with `Monitor(track_max_age=seconds)`. Phone association uses current person detections only and is left unassigned when the nearest candidates are ambiguous. IDs may still switch when people overlap or remain occluded.
 
@@ -127,7 +127,7 @@ The monitor combines NanoDet-Plus with the [YOLO11n detector and pose models](ht
 .\.runtime\Scripts\python.exe -m tools.phone_models
 ~~~
 
-The secondary detector uses a confidence threshold of 0.18. A visible phone consistently associated with one person triggers possible phone use at any supported upper body position. Moving the device from chest to head keeps the same capture timer. A phone alone cannot establish what the person is doing.
+The monitor checks the full frame and enlarged wrist crops. It uses competing object classes and detected computer equipment to screen out likely laptop, keyboard and mouse mistakes. The existing crop classifier checks uncertain objects and detections near faces. Phone use requires the pose models. Without them the monitor can show device boxes but cannot establish handling. The filters may miss small or occluded phones, especially near a laptop or when a wrist is hidden.
 
 The classifier used 96 images for training and 24 for validation from [IITR on Kaggle](https://www.kaggle.com/datasets/lakshyataragi/mobilephoneusagedatasetiitr). Another 30 development images informed the choice of method. On 20 additional images, the original detector flagged 0 of 10 positive images and 1 of 10 negatives. The new version flagged 4 positives and 2 negatives. Only 2 of 10 labeled boxes matched at 0.50 IoU. Some annotations include hands. The sample favors small files and may include related scenes. Actual phone use requires separate activity labels.
 

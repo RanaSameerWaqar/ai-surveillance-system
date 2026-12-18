@@ -101,10 +101,20 @@ class CameraTests(unittest.TestCase):
             view.threads.append(thread)
             thread.start()
             deadline = monotonic()+40
-            while view.state[0] == "Starting" and monotonic()<deadline:
+            while view.overlay is None and not view.closed and monotonic()<deadline:
                 sleep(.05)
+            self.assertIsNotNone(view.overlay)
+            # Simulate a finished inference on a fresh frame after loading models.
+            with view.changed:
+                view.overlay = (monotonic(), *view.overlay[1:])
+                view.display = (0,frame,monotonic(),frame.shape)
+            preview = Thread(target=view.preview, daemon=True)
+            view.threads.append(preview)
+            preview.start()
+            with view.changed:
+                view.changed.wait_for(lambda: view.serial > 0, timeout=3)
             self.assertEqual(view.state[0],"Connected")
-            writer.return_value.save.assert_called_once()
+            self.assertTrue(writer.return_value.save.called)
             server.live = view
             Thread(target=server.serve_forever,daemon=True).start()
             url = f"http://127.0.0.1:{server.server_port}/live"
@@ -166,3 +176,39 @@ class CameraTests(unittest.TestCase):
             finally:
                 timeout.cancel()
                 camera.shutdown(process)
+
+    def test_video_moves_while_ai_is_busy(self):
+        view = LiveView()
+        self.addCleanup(view.close)
+        preview = Thread(target=view.preview, daemon=True)
+        view.threads.append(preview)
+        preview.start()
+        now = monotonic()
+        view.overlay = (now, (360,640,3), [([20,20,40,80], "person")], False,
+                        ["test alert"], [], None)
+        for serial in (1,2):
+            frame = np.full((360,640,3),serial*50,np.uint8)
+            with view.changed:
+                view.display = (0,frame,monotonic(),frame.shape)
+                view.changed.notify_all()
+                self.assertTrue(view.changed.wait_for(lambda:view.serial>=serial, timeout=3))
+            pixels = cv2.imdecode(np.frombuffer(view.state[2],np.uint8),1)
+            self.assertEqual(int(pixels[-1,-1,0]),serial*50)
+            self.assertTrue((frame==serial*50).all())
+        view.disconnect("Reconnecting")
+        self.assertEqual(view.state,("Reconnecting",[],None))
+        self.assertIsNone(view.overlay)
+
+    def test_stale_video_and_partial_capture_are_not_served(self):
+        from io import BytesIO
+        view = LiveView()
+        view.preview_time = monotonic()-3
+        view.state = ("Connected",["old"],b"old frame")
+        self.assertIsNone(view.latest(None)[1][2])
+        child = Mock()
+        child.stdout = BytesIO(camera.HEADER.pack(2,2)+bytes(range(12))+
+                               camera.HEADER.pack(camera.PREVIEW|2,2)+bytes(range(12))+
+                               camera.HEADER.pack(2,2)+b"truncated")
+        frames = list(camera.packets(child))
+        self.assertEqual([code for code,frame in frames],[0,camera.PREVIEW])
+        self.assertEqual(frames[0][1].shape,(2,2,3))

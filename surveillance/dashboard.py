@@ -1,4 +1,5 @@
-"""Local read only viewer for monitor snapshots."""
+"""Local viewer and evidence library management."""
+from hashlib import sha256
 from datetime import datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
@@ -43,9 +44,44 @@ def inventory(root):
     return sorted(rows, key=lambda row: row["stamp"], reverse=True)
 
 
+def revision(rows):
+    return sha256(json.dumps(sorted(r["url"] for r in rows)).encode()).hexdigest()
+
+
 class Viewer(BaseHTTPRequestHandler):
     def log_message(self, *args):
         pass
+
+    def do_POST(self):
+        host = f"127.0.0.1:{self.server.server_port}"
+        if self.path != "/delete-all":
+            return self.send_error(404)
+        if (self.headers.get("Host") != host or self.headers.get("Origin") != "http://" + host
+                or self.headers.get("X-Local-Viewer") != "1"):
+            return self.send_error(403)
+        root = self.server.root
+        if root.resolve() != root.absolute():
+            return self.send_error(403)
+        rows = inventory(root)
+        if self.headers.get("X-Revision") != revision(rows):
+            return self.send_error(409)
+        deleted = 0
+        for row in rows:
+            path = root / row["category"] / row["name"]
+            try:
+                if path.resolve() == path and path.stat().st_mtime_ns == int(row["url"].split("?v=")[1]):
+                    path.unlink()
+                    deleted += 1
+            except OSError:
+                continue
+        self.server.photos = {}
+        data = json.dumps(dict(deleted=deleted, skipped=len(rows)-deleted)).encode()
+        self.send_response(200)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(data)))
+        self.send_header("Cache-Control", "no-store")
+        self.end_headers()
+        self.wfile.write(data)
 
     def do_GET(self):
         if self.headers.get("Host") != f"127.0.0.1:{self.server.server_port}":
@@ -54,7 +90,12 @@ class Viewer(BaseHTTPRequestHandler):
             return self.send_error(403)
         route = urlsplit(self.path).path
         live_info = None
-        if route == "/live":
+        if route == "/metrics":
+            if self.headers.get("X-Local-Viewer") != "1":
+                return self.send_error(403)
+            data = json.dumps(self.server.live.metrics if self.server.live else {}).encode()
+            mime = "application/json"
+        elif route == "/live":
             if self.headers.get("X-Local-Viewer") != "1":
                 return self.send_error(403)
             view = self.server.live
@@ -63,14 +104,14 @@ class Viewer(BaseHTTPRequestHandler):
                 self.send_header("Cache-Control", "no-store")
                 self.end_headers()
                 return
-            status, alerts, frame = view.state
+            serial, (status, alerts, frame) = view.latest(self.headers.get("X-After"))
             live_info = json.dumps(dict(name=view.name, status=status, alerts=alerts))
             data, mime = frame or b"", "image/jpeg"
         elif route == "/inventory":
             rows = inventory(self.server.root)
             self.server.photos = {row["url"]: self.server.root / row["category"] / row["name"]
                                   for row in rows}
-            data = json.dumps(dict(categories=CATEGORIES, rows=rows)).encode()
+            data = json.dumps(dict(categories=CATEGORIES, rows=rows, revision=revision(rows))).encode()
             mime = "application/json"
         else:
             if route == "/":
@@ -89,6 +130,7 @@ class Viewer(BaseHTTPRequestHandler):
         self.send_response(200)
         if live_info:
             self.send_header("X-Camera", live_info)
+            self.send_header("X-Frame", str(serial))
         self.send_header("Cross-Origin-Resource-Policy", "same-origin")
         self.send_header("X-Frame-Options", "DENY")
         self.send_header("Content-Type", mime)

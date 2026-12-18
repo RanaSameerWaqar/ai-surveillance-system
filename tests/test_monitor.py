@@ -255,17 +255,22 @@ class Tests(unittest.TestCase):
         phone = [40, 50, 10, 10]
         # Provide an empty image buffer.
         frame = np.zeros((240, 320, 3), np.uint8)
+        points = np.zeros((17,3),np.float32)
+        points[5:7] = [(30,40,1),(70,40,1)]
+        points[7] = (40,100,1)
+        points[9] = (45,62,1)
+        monitor.poses = {tuple(person): points}
         # Supply stable detections across frames.
         with patch.object(monitor, "detect", return_value=([person], [phone])):
-            # Observe the initial proximity cue.
+            # Wait for repeated grip evidence.
             first = monitor.analyze(frame, 0)
             # Extend the streak.
             monitor.analyze(frame, .2)
             # Cross the confirmation interval.
             confirmed = monitor.analyze(frame, .41)
 
-        # Verify the first weak alert.
-        self.assertEqual(first, ([(phone, "phone"), (person, "phone nearby")], False))
+        # A single device sighting does not label a person.
+        self.assertEqual(first, ([(phone, "phone"), (person, "person")], False))
         # Verify the sustained phone alert.
         self.assertEqual(
             confirmed,

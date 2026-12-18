@@ -82,11 +82,36 @@ You do not need to start it for CCTV.
 .\Run.cmd data\examples\validation.mp4
 ~~~
 
-The backend uses the latest available frame, so slower inference can skip
-frames. The local preview refreshes up to about six times per second and
-is limited to 1280 pixels wide. The capture reader supports frames up to
-4096 times 2160 pixels. Detection and saved evidence use source resolution.
-Alerts use the existing thresholds. The existing snapshot writer saves
+Preview and AI workers independently take the latest frame from one connection.
+The preview is limited to 960 pixels wide. AI and evidence use source pixels.
+The reader supports up to 4096 times 2160 pixels. Boxes show the latest
+completed result and may lag fast movement. After 1.6 seconds without a
+recent result they disappear until analysis catches up. The dashboard marks
+an interruption after two seconds without a fresh preview.
+
+Use the main stream if a device is too small in the substream. It requires
+more CPU and bandwidth. The installed ONNX Runtime can accelerate the
+YOLO models on CPU. OpenCV remains the fallback. To enable the optional
+runtime on another computer run the following command in the project folder.
+
+~~~powershell
+.\.runtime\Scripts\python.exe -m pip install onnxruntime
+~~~
+
+For a high resolution recorder the worker sends full frames for inference
+up to five times per second and sends other frames at preview size. The
+optional [head detector](https://huggingface.co/trysem/YOLOv8_head_detector)
+checks overlapping views for people behind furniture. A partial view can
+receive a person label without becoming a phone, smoking or fight event.
+Run the following to install the pinned model files.
+
+~~~powershell
+.\.runtime\Scripts\python.exe -m tools.phone_models
+~~~
+
+A device box is independent from a phone use alert. The latter requires
+visible hand evidence on the same track. Review each snapshot before acting
+on it. The snapshot writer saves
 annotated JPEGs under avidence in phone_use, smoking and fighting. The
 computer clock supplies live timestamps. No continuous recording is created.
 A reconnect starts a new tracking session and resets cooldowns. The library
@@ -151,4 +176,4 @@ Changes to surveillance/dashboard.py and surveillance/dashboard.html add the
 local live endpoint and optional preview. surveillance/monitor.py shares its
 drawing function. The monitor and surveillance/crops.py direct RTSP inputs
 to the private dashboard workflow. README.md links this guide and .gitignore
-excludes local settings and footage. No models or recorder settings are modified.
+excludes local settings and footage. Recorder settings and existing model weights are unchanged.

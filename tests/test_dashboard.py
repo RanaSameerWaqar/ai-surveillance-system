@@ -32,3 +32,39 @@ class DashboardTest(TestCase):
                 error.exception.close()
             finally:
                 server.shutdown()
+
+    def test_confirmed_delete_all(self):
+        from urllib.request import Request
+        with TemporaryDirectory() as folder, serve(Path(folder)) as server:
+            root = Path(folder)
+            SnapshotWriter(root)
+            for category in ("phone_use","smoking","fighting"):
+                (root/category/"photo.jpg").write_bytes(b"test")
+            keep = root/"smoking"/"keep.part"
+            keep.touch()
+            Thread(target=server.serve_forever,daemon=True).start()
+            base = f"http://127.0.0.1:{server.server_port}"
+            def library():
+                with urlopen(base+"/inventory") as response:
+                    return json.load(response)
+            def delete(version, origin=base):
+                request = Request(base+"/delete-all", method="POST", headers={
+                    "Origin":origin,"X-Local-Viewer":"1","X-Revision":version})
+                with urlopen(request) as response:
+                    return json.load(response)
+            try:
+                version = library()["revision"]
+                with self.assertRaises(HTTPError) as err:
+                    delete(version,"https://example.org")
+                self.assertEqual(err.exception.code,403)
+                err.exception.close()
+                (root/"phone_use"/"new.png").touch()
+                with self.assertRaises(HTTPError) as err:
+                    delete(version)
+                self.assertEqual(err.exception.code,409)
+                err.exception.close()
+                self.assertEqual(delete(library()["revision"]),dict(deleted=4,skipped=0))
+                self.assertEqual(library()["rows"],[])
+                self.assertTrue(keep.exists())
+            finally:
+                server.shutdown()

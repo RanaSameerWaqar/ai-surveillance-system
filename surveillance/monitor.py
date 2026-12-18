@@ -18,9 +18,10 @@ import numpy as np
 # Share standard project directories.
 from .paths import MODELS
 # Verify candidate device patches.
-from .phone import proposals, encode, choose
+from .phone import proposals, encode
 # Use the shared phone detection helpers.
 from . import phone
+from .activity import Activity, body_visible, hand_distance
 # Prepare timestamped event captures.
 from .snapshots import Event, SnapshotWriter, event_time, positive_seconds
 # Reuse feature extraction and scoring helpers.
@@ -353,7 +354,8 @@ class PersonTracker:
 # Require persistent visual evidence before raising alerts.
 class Confirmation:
     # Start with no confirmation history.
-    def __init__(self):
+    def __init__(self, max_gap=.6):
+        self.max_gap = max_gap
         # Keep boxes and their observation windows.
         self.previous = []
 
@@ -370,7 +372,7 @@ class Confirmation:
             # Default to a new observation streak.
             since, hits = now, 1
             # Require spatial agreement and a short time gap.
-            if match and overlap(match[0], box) >= .5 and now - match[1] <= .6:
+            if match and overlap(match[0], box) >= .5 and now - match[1] <= self.max_gap:
                 # Consume a previous match only once.
                 self.previous.remove(match)
                 # Continue the original streak.
@@ -390,7 +392,10 @@ class Confirmation:
 # Own the networks and state for one input source.
 class Monitor:
     # Keep trackers isolated between monitor sessions.
-    def __init__(self, track_max_age=.6):
+    def __init__(self, track_max_age=.6, confirmation_gap=.6, live=False):
+        self.confirmation_gap = confirmation_gap
+        self.activity = Activity(confirmation_gap)
+        self.poses = {}
         # Try the primary NanoDet export first.
         try:
             # Load the detector once per session.
@@ -430,9 +435,16 @@ class Monitor:
         # Permit sampling the first frame.
         self.last = -1
         # Keep smoking streaks separate.
-        self.smoking = Confirmation()
-        # Keep phone streaks separate.
-        self.phone = Confirmation()
+        self.smoking = Confirmation(confirmation_gap)
+        # Keep phone handling history per person.
+        self.handling = phone.Handling(track_max_age if live else confirmation_gap)
+        self.last_devices = []
+        self.workspaces = []
+        self.scan_index = 0
+        self.candidate_count = 0
+        self.analysis_index = 0
+        self.nano_until = 0
+        self.live = live
         # Assign temporary IDs for this camera.
         self.person_tracker = PersonTracker(max_age=track_max_age)
         # Hold only the current frame's snapshot requests.
@@ -444,7 +456,11 @@ class Monitor:
         # Enable this pair only when both files exist.
         if all(p.exists() for p in paths):
             # Load the auxiliary models once.
-            self.aux = tuple(cv2.dnn.readNet(str(p)) for p in paths)
+            if live:
+                from .inference import camera_networks
+                self.aux = camera_networks(paths)
+            else:
+                self.aux = tuple(cv2.dnn.readNet(str(p)) for p in paths)
         else:
             # Explain how to restore pose checks.
             print("Auxiliary phone detection disabled. Run python -m tools.phone_models")
@@ -453,46 +469,85 @@ class Monitor:
     def detect(self, frame):
         # Keep the original frame dimensions.
         h, w = frame.shape[:2]
-        # Preserve the input transformation for decoding.
-        x, transform = prepare_detector_input(frame)
-        # Submit the normalized frame in channel-first order.
-        self.detector.setInput(cv2.dnn.blobFromImage(x))
-        # Request all NanoDet feature scales.
-        outputs = self.detector.forward(self.detector.getUnconnectedOutLayersNames())
-        # Recover full-resolution people and phones.
-        people, phones = decode(outputs, w, h, transform=transform)
-        # Use additional pose and object evidence if installed.
+        self.workspaces = []
+        poses, devices, zoom = [], [], []
         if self.aux:
-            # Reuse one preprocessed image for both networks.
             inputs = phone.blob(frame)
-            # Find device proposals independently.
-            devices = phone.infer(self.aux[0], inputs)
-            # Locate body keypoints.
-            poses = phone.infer(self.aux[1], inputs, pose=True)
-        else:
-            # Keep the NanoDet path usable without the pair.
-            devices, poses = [], []
-        # Spend crop inference time only on uncertain frames.
-        if self.phone_model is not None and not phones and not any(c >= .18 for _,c in devices):
-            # Gather up to five weaker device boxes.
-            boxes = proposals(outputs, w, h, transform)
-            # Skip empty feature batches.
-            if boxes:
-                # Keep the strongest verified proposal.
-                phones = choose(self.phone_model, encode(self.encoder.net, frame, boxes), boxes)
-        # Reconcile all detectors in source coordinates.
-        return self.combine(people, phones, devices, poses)
+            devices = phone.infer(self.aux[0], inputs, workspaces=self.workspaces)
+            poses = [(b,k) for b,k in phone.infer(self.aux[1], inputs, pose=True)
+                     if body_visible(b,k)]
+            # Search other people's hands even if a phone is already visible on a desk.
+            search = [(b,k) for b,k in poses if not any(
+                confidence >= .55 and hand_distance(k,box) < .24
+                for box,confidence in devices)]
+            if search:
+                offset = (self.scan_index//4) % len(search)
+                zoom = phone.hand_devices(self.aux[0], frame, search[offset:]+search[:offset],
+                                          scored=True)
+                self.scan_index += 1
 
-    # Resolve conflicting body and device predictions.
-    def combine(self, people, phones, devices, poses):
-        # Independent pose support keeps the body when a phone covers the face.
-        confirmed = [p for p, confidence in devices if confidence >= .18]
-        # Remove duplicate NanoDet phone boxes.
-        phones = confirmed + [p for p in phones if all(overlap(p,q) < .30 for q in confirmed)]
-        # Reject a duplicate full-device "body" without visible facial landmarks.
-        poses = [(b,k) for b,k in poses if np.max(k[:5,2]) >= .4 or
-                 not any(overlap(b,p) > .55 for p in confirmed)]
-        # Keep pose indices aligned with body indices.
+        people, nano, weak = [], [], []
+        self.analysis_index += 1
+        # Keep checking a fallback hit long enough to confirm the same device.
+        if (not self.aux or not self.live or self.analysis_index <= self.nano_until
+                or (not (devices or zoom) and self.analysis_index%3 == 1)):
+            x, transform = prepare_detector_input(frame)
+            self.detector.setInput(cv2.dnn.blobFromImage(x))
+            outputs = self.detector.forward(self.detector.getUnconnectedOutLayersNames())
+            people, nano = decode(outputs, w, h, transform=transform)
+            if self.phone_model is not None and not (nano or devices or zoom):
+                weak = proposals(outputs,w,h,transform)
+                if self.aux and self.live:
+                    # Prioritize likely hands when the CPU cannot check every proposal.
+                    weak.sort(key=lambda b:min((hand_distance(k,b) for _,k in poses),
+                                                default=float("inf")))
+                    weak = weak[:2]
+
+        self.candidate_count = len(devices)+len(zoom)+len(weak)+len(nano)
+        # Keep confident objects and independent corroboration. A very weak
+        # NanoDet proposal alone cannot identify a device in a pose session.
+        accepted, uncertain = [], []
+        for box, confidence in sorted(devices+zoom, key=lambda item:-item[1]):
+            if phone.on_computer(box,self.workspaces):
+                continue
+            both = any(overlap(box,b)>.35 for b,_ in devices) and any(
+                overlap(box,b)>.35 for b,_ in zoom)
+            if phone.near_face(box,poses):
+                # Verify close face and hand crops independently, even at high confidence.
+                uncertain.append(box)
+            elif (confidence >= .55 or both or any(overlap(box,b)>.35 for b in nano)
+                  or (confidence >= .35 and any(phone.grip(k,box) is not None for _,k in poses))):
+                accepted.append(box)
+            else:
+                uncertain.append(box)
+        if self.aux:
+            uncertain.extend(nano)
+        else:
+            accepted.extend(nano)
+        uncertain.extend(weak)
+        if uncertain and self.phone_model is not None:
+            check = [b for b in uncertain if not phone.on_computer(b,self.workspaces)
+                     and not any(overlap(b,a)>.3 for a in accepted)][:5]
+            if check:
+                features = encode(self.encoder.net,frame,check)
+                scores = features @ self.phone_model["weights"] + self.phone_model["bias"]
+                for value,box in sorted(zip(scores,check),key=lambda item:-item[0]):
+                    threshold = self.phone_model["threshold"]
+                    if box in weak and self.aux and not any(phone.grip(k,box) for _,k in poses):
+                        threshold = max(2., threshold)
+                    if value >= threshold:
+                        accepted.append(box)
+        phones = []
+        for box in accepted:
+            if all(overlap(box,other)<.3 for other in phones):
+                phones.append(box)
+        if any(b in nano or b in weak for b in phones):
+            self.nano_until = self.analysis_index+3
+        self.poses = {tuple(b): k for b,k in poses}
+        if self.aux:
+            # Ignore unsupported object boxes such as a chair or face fragment.
+            return [b for b,_ in poses], phones
+        # Without pose support, report objects only, never infer use from proximity.
         bodies = [b for b,_ in poses]
         # Look for people missed by pose estimation.
         for person in people:
@@ -515,25 +570,28 @@ class Monitor:
         self.events = []
         # Detect current people and devices.
         people, phones = self.detect(frame)
-        # Start the preview with individual phone boxes.
-        marks = [(p, "phone") for p in phones]
+        # Keep a transient proposal available to handling logic without
+        # flashing a label on a person or desk in the live preview.
+        marks = []
         # Update track positions even when no event occurs.
         track_ids = self.person_tracker.update(people, now)
-        # Use torso proximity for initial ownership.
-        phone_owners = match_phone_tracks(people, phones, track_ids)
-        # Count each associated track once.
+        poses = {tid:self.poses[tuple(b)] for b,tid in zip(people,track_ids)
+                 if tuple(b) in self.poses}
+        interaction = self.activity.interaction(poses, now)
+        phone_owners = self.handling.update(poses, phones, self.workspaces, now)
         matched_tracks = set(phone_owners.values())
-        # Extract bodies that have an assigned device.
-        close = [
-            person for person, track_id in zip(people, track_ids)
-            if track_id in matched_tracks
-        ]
-        # Check how long the device has remained nearby.
-        sustained = self.phone.update(close, now)
+        for j, box in enumerate(phones):
+            if (not self.live or j in phone_owners or
+                    any(now-t <= 2 and overlap(box,b)>.25 for t,b in self.last_devices)):
+                marks.append((box, "phone"))
+        self.last_devices = [(now,box) for box in phones]
         # Collect smoking candidates before confirmation.
         candidates = []
         # Evaluate each visible person.
-        for person in people:
+        for person, tid in zip(people,track_ids):
+            if self.aux and (tid in matched_tracks or tid not in poses
+                             or not self.activity.smoking_motion(tid, poses[tid], now)):
+                continue
             # Read the person rectangle.
             a, b, c, d = person
             # Skip tiny crops and disabled models.
@@ -550,15 +608,11 @@ class Monitor:
         for person, tid in zip(people, track_ids):
             # Start with a clean label list.
             alerts = []
-            if tuple(person) in sustained:
+            if tid in matched_tracks:
                 # Mark sustained use as possible.
                 alerts.append("possible phone use")
                 owned = tuple(tuple(phones[j]) for j, owner in phone_owners.items() if owner == tid)
                 self.events.append(Event("phone_use", "possible phone use", tid, tuple(person), owned))
-            # Show a weak nearby signal for review.
-            elif person in close:
-                # Keep brief proximity out of snapshot storage.
-                alerts.append("phone nearby")
             # Check smoking independently of phone activity.
             if tuple(person) in smoking:
                 # Show concurrent alerts together.
@@ -570,7 +624,7 @@ class Monitor:
         # Sample the scene roughly four times per second.
         if "fight" in self.models and now - self.last >= .24:
             # Detect a break in the temporal window.
-            if now - self.last > .6:
+            if now - self.last > self.confirmation_gap:
                 # Avoid spanning a long gap with unrelated frames.
                 self.sequence.clear()
             # Append the latest whole-frame embedding.
@@ -578,7 +632,7 @@ class Monitor:
             # Record the actual sample time.
             self.last = now
         # Require a complete feature window before classification.
-        fight = len(self.sequence) == 5 and score(self.models["fight"], temporal(self.sequence)) >= .8
+        fight = (interaction or not self.aux) and len(self.sequence) == 5 and score(self.models["fight"], temporal(self.sequence)) >= .8
         # Handle scene alerts without attributing a person.
         if fight:
             # Use one scene cooldown for fighting.

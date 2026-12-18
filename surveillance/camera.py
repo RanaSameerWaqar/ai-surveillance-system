@@ -8,6 +8,7 @@ import struct
 import subprocess
 import sys
 from threading import Event, Thread
+from time import monotonic
 from urllib.parse import quote
 
 # Load native libraries before starting the blocking Windows stdin watcher.
@@ -18,6 +19,8 @@ from .paths import ROOT
 
 CONFIG = ROOT / ".env.camera"
 HEADER = struct.Struct("!II")
+# High bit of a frame width identifies a preview that is never eligible for AI.
+PREVIEW = 1 << 31
 CONNECTING, NETWORK, OPEN_FAILED, LOST, BUSY, INVALID = range(1, 7)
 STATUS = {
     CONNECTING: "Connecting",
@@ -132,13 +135,27 @@ def capture(camera, stop, send, once=False):
 def worker():
     # Only fixed status codes and raw BGR pixels cross the process boundary.
     out = sys.stdout.buffer
+    next_full = 0.
+    cv2.setNumThreads(1)
+
     def send(code, frame=None):
+        nonlocal next_full
         if frame is None:
+            next_full = 0.
             out.write(HEADER.pack(0, code))
         else:
             h, w, _ = frame.shape
+            now = monotonic()
+            if w > 960 and now < next_full:
+                # A 2304x1296 frame takes nearly 9 MB. Send intermediate
+                # frames at display size to keep the capture pipe draining.
+                frame = cv2.resize(frame, (960,max(1,round(h*960/w))))
+                h,w = frame.shape[:2]
+                w |= PREVIEW
+            else:
+                next_full = now+.20
             out.write(HEADER.pack(w, h))
-            out.write(frame.tobytes())
+            out.write(memoryview(frame).cast("B"))
         out.flush()
 
     stop = Event()
@@ -183,10 +200,14 @@ def packets(process):
                 raise ValueError
             yield height, None
             continue
-        if width * height > 4096 * 2160:
+        kind = width & PREVIEW
+        width &= ~PREVIEW
+        if not (width and height) or width * height > 4096 * 2160:
             raise ValueError
-        data = process.stdout.read(width * height * 3)
-        yield 0, np.frombuffer(data, dtype=np.uint8).reshape(height, width, 3).copy()
+        frame = np.empty((height, width, 3), dtype=np.uint8)
+        if process.stdout.readinto(frame) != frame.nbytes:
+            return
+        yield kind, frame
 
 
 def shutdown(process):

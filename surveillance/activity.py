@@ -1,0 +1,108 @@
+"""Pose and motion checks for camera alerts. All history is session local."""
+from collections import deque
+from itertools import combinations
+import numpy as np
+
+
+def body_visible(box, points):
+    visible = points[:, 2] >= .45
+    if not visible[5:7].all() or np.count_nonzero(visible[5:]) < 4:
+        return False
+    span = np.linalg.norm(points[5, :2] - points[6, :2])
+    return span >= max(6, .11 * box[2]) and (
+        visible[:5].sum() >= 2 or visible[11:13].all())
+
+
+def hand_distance(points, box):
+    wrists = points[9:11]
+    wrists = wrists[wrists[:, 2] >= .4, :2]
+    if not len(wrists):
+        return float("inf")
+    x, y, w, h = box
+    delta = np.maximum(np.abs(wrists - [x+w/2, y+h/2]) - [w/2, h/2], 0)
+    span = np.linalg.norm(points[5, :2] - points[6, :2])
+    return float(np.min(np.linalg.norm(delta, axis=1))) / max(span, 6)
+
+
+def mouth_state(points):
+    if points[0, 2] < .5:
+        return None
+    shoulder = points[5:7, :2].mean(0)
+    mouth = points[0, :2] * .75 + shoulder * .25
+    hands = points[9:11]
+    hands = hands[hands[:, 2] >= .5, :2]
+    if not len(hands):
+        return None
+    span = np.linalg.norm(points[5, :2] - points[6, :2])
+    distance = np.min(np.linalg.norm(hands - mouth, axis=1)) / max(span, 6)
+    if distance <= .36:
+        return True
+    if distance >= .65:
+        return False
+    return None
+
+
+class Activity:
+    def __init__(self, gap):
+        self.gap = gap
+        self.previous = {}
+        self.observations = deque(maxlen=256)
+        self.pairs = {}
+        self.gestures = {}
+
+    def smoking_motion(self, tid, points, now):
+        # A resting hand cannot start an alert. Require two approaches.
+        state = mouth_state(points)
+        last, away, first, confirmed = self.gestures.get(tid, (now, False, None, False))
+        if now-last > self.gap or (first is not None and now-first > 30):
+            away, first, confirmed = False, None, False
+        if state is False:
+            away, confirmed = True, False
+        elif state is True and away:
+            if first is None:
+                first = now
+            elif now-first >= 1.5:
+                confirmed = True
+            away = False
+        self.gestures[tid] = now, away, first, confirmed
+        return state is True and confirmed
+
+    def interaction(self, poses, now):
+        # Fit a robust baseline of upper body displacement from live observations.
+        # Only previous samples influence this frame. Bound adaptation to avoid drift.
+        threshold = .20
+        if len(self.observations) >= 24:
+            values = np.asarray(self.observations)
+            median = np.median(values)
+            threshold = float(np.clip(median + 4*np.median(abs(values-median)), .16, .38))
+        self.threshold = threshold
+        moving = set()
+        for tid, points in poses.items():
+            if tid not in self.previous:
+                continue
+            last, old = self.previous[tid]
+            if not 0 < now-last <= self.gap:
+                continue
+            span = max(8, np.linalg.norm(old[5,:2]-old[6,:2]))
+            valid = (points[:9,2] >= .45) & (old[:9,2] >= .45)
+            motion = np.linalg.norm(points[:9,:2]-old[:9,:2], axis=1)/span
+            if valid.sum() >= 3:
+                value = float(np.median(motion[valid]))
+                self.observations.append(value)
+                if value > threshold:
+                    moving.add(tid)
+        self.previous = {tid:(now,p) for tid,p in poses.items()}
+        self.gestures = {k:v for k,v in self.gestures.items() if k in poses}
+        pairs = {}
+        for a,b in combinations(sorted(moving), 2):
+            p,q = poses[a],poses[b]
+            span = max(np.linalg.norm(k[5,:2]-k[6,:2]) for k in (p,q))
+            if np.linalg.norm(p[5:7,:2].mean(0)-q[5:7,:2].mean(0)) > 2.2*span:
+                continue
+            # Require high contact near another upper body, not joined hands.
+            if any(hand_distance(k, (*other[5:7,:2].mean(0), 0, 0)) < .65 or
+                   (other[0,2] >= .45 and hand_distance(k, (*other[0,:2],0,0)) < .65)
+                   for k,other in ((p,q),(q,p))):
+                pairs[a,b] = self.pairs.get((a,b),0)+1
+        self.pairs = pairs
+        return any(count >= 2 for count in pairs.values())
