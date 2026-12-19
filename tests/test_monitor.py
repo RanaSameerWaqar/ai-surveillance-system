@@ -2,8 +2,10 @@
 import unittest
 # Build portable filesystem paths.
 from pathlib import Path
+import tempfile
+import cv2
 # Replace external dependencies during controlled tests.
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 # Use vectorized image and model calculations.
 import numpy as np
 # Resolve assets from the project root.
@@ -11,7 +13,7 @@ from surveillance.paths import MODELS
 # Use the deployed monitor interface.
 from surveillance.monitor import (
     Confirmation, Monitor, PersonTracker, decode, match_phone_tracks,
-    match_phones, near, prepare_detector_input, temporal, score,
+    match_phones, near, verified_pose_people, prepare_detector_input, temporal, score,
 )
 
 
@@ -308,6 +310,133 @@ class Tests(unittest.TestCase):
         self.assertEqual(match_phone_tracks(people, phones, [None]), {})
         # Handle no visible people.
         self.assertEqual(match_phone_tracks([], phones, []), {})
+
+    def _fallback_pose(self, seated=False, chair=False):
+        points = np.zeros((17,3),np.float32)
+        points[:11,2] = .95
+        points[:5,:2] = (50,30)
+        points[5:7,:2] = [(30,70),(70,70)]
+        points[7:11,:2] = [(40,110),(60,110),(40,130),(60,130)]
+        if seated or chair:
+            points[11:13,:2] = [(40,120),(60,120)]
+            points[11:13,2] = .95
+        if chair:
+            points[:5,1] = 90
+        return points
+
+    def test_fallback_accepts_genuine_standing_person(self):
+        box = [0,0,100,200]
+        points = self._fallback_pose()
+        points[11:13,:2] = [(40,140),(60,140)]
+        points[11:13,2] = .95
+        self.assertEqual(verified_pose_people([(box,points)]),[box])
+
+    def test_fallback_genuine_pose_detection_is_not_duplicate(self):
+        box = [0,0,100,200]
+        points = self._fallback_pose(seated=True)
+        self.assertEqual(
+            verified_pose_people([(box,points)]),
+            [box],
+        )
+
+    def test_fallback_accepts_genuine_seated_person(self):
+        box = [0,0,100,200]
+        points = self._fallback_pose(seated=True)
+        self.assertEqual(verified_pose_people([(box,points)]),[box])
+
+    def test_fallback_rejects_chair_like_unverified_pose(self):
+        box = [0,0,100,200]
+        points = self._fallback_pose(chair=True)
+        self.assertEqual(verified_pose_people([(box,points)]),[])
+
+    def test_fallback_preserves_verified_pose_without_nanodet_match(self):
+        pose = ([0,0,100,200],self._fallback_pose(seated=True))
+        self.assertEqual(
+            verified_pose_people([pose]),
+            [[0,0,100,200]],
+        )
+
+    def test_fallback_pose_deduplication_threshold(self):
+        first = ([0,0,100,200],self._fallback_pose(seated=True))
+        partial = ([10,0,90,200],self._fallback_pose(seated=True))
+        self.assertEqual(
+            verified_pose_people([first,partial]),
+            [[0,0,100,200]],
+        )
+        separated_pose = self._fallback_pose(seated=True)
+        separated_pose[:,0] += 200
+        separated = ([200,0,100,200],separated_pose)
+        self.assertEqual(
+            verified_pose_people([first,separated]),
+            [[0,0,100,200],[200,0,100,200]],
+        )
+
+    def test_fallback_multiple_people_and_duplicate_boxes(self):
+        standing = ([0,0,100,200],self._fallback_pose())
+        standing[1][11:13,:2] = [(40,140),(60,140)]
+        standing[1][11:13,2] = .95
+        second_box = [120,10,100,190]
+        points = self._fallback_pose(seated=True)
+        points[:,0] += 120
+        second = (second_box,points)
+        self.assertEqual(
+            verified_pose_people([standing,second]),
+            [[0,0,100,200],[120,10,100,190]],
+        )
+
+    def test_missing_pose_model_preserves_nanodet_fallback(self):
+        with tempfile.TemporaryDirectory() as directory:
+            with patch("surveillance.monitor.MODELS", Path(directory)):
+                with patch("surveillance.monitor.cv2.dnn.readNet", return_value=Mock()):
+                    monitor = Monitor()
+            frame = np.zeros((200,200,3),np.uint8)
+            monitor.detector = Mock()
+            monitor.detector.forward.return_value = []
+            monitor.detector.getUnconnectedOutLayersNames.return_value = []
+            monitor.phone_model = None
+            with patch("surveillance.monitor.decode",
+                       return_value=([[10,10,80,180]],[])):
+                people,phones = monitor.detect(frame)
+        self.assertEqual(people,[[10,10,80,180]])
+        self.assertEqual(phones,[])
+
+    def test_pose_loading_failure_uses_nanodet_fallback(self):
+        def read_net(path):
+            if str(path).endswith("yolo11n-pose.onnx"):
+                raise cv2.error("pose load failed")
+            return Mock()
+        with patch("surveillance.monitor.cv2.dnn.readNet", side_effect=read_net):
+            monitor = Monitor()
+        self.assertIsNone(monitor.pose_net)
+        self.assertIsNone(monitor.aux)
+
+    def test_pose_model_loads_independently_without_auxiliary_objects(self):
+        with tempfile.TemporaryDirectory() as directory:
+            models = Path(directory)
+            (models/"yolo11n-pose.onnx").touch()
+            with patch("surveillance.monitor.MODELS", models), \
+                 patch("surveillance.monitor.cv2.dnn.readNet", return_value=Mock()):
+                monitor = Monitor()
+        self.assertIsNotNone(monitor.pose_net)
+        self.assertIsNone(monitor.aux)
+
+    def test_pose_inference_failure_rejects_nanodet_boxes(self):
+        with patch("surveillance.monitor.cv2.dnn.readNet", return_value=Mock()):
+            monitor = Monitor()
+        monitor.aux = None
+        monitor.pose_net = Mock()
+        monitor.phone_model = None
+        monitor.detector = Mock()
+        monitor.detector.forward.return_value = []
+        monitor.detector.getUnconnectedOutLayersNames.return_value = []
+        frame = np.zeros((200,200,3),np.uint8)
+        with patch("surveillance.phone.blob", return_value=(None,(0,0,1,200,200))), \
+             patch("surveillance.phone.infer", side_effect=RuntimeError("pose failed")), \
+             patch("surveillance.monitor.decode",
+                   return_value=([[10,10,80,180]],[])):
+            people,phones = monitor.detect(frame)
+        self.assertEqual(people,[])
+        self.assertEqual(phones,[])
 
     # Test temporal feature aggregation.
     def test_video(self):

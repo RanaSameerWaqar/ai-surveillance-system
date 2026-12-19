@@ -247,6 +247,18 @@ def overlap(a, b):
     return area / max(1, w*h+r*s-area)
 
 
+def verified_pose_people(poses, phones=()):
+    """Preserve deduplicated verified poses and ignore unmatched NanoDet boxes."""
+    verified = [box for box, points in poses if body_visible(box, points)]
+    matched = []
+    for box in verified:
+        if any(overlap(box, phone) > .42 for phone in phones):
+            continue
+        if all(overlap(box, other) < .3 for other in matched):
+            matched.append(box)
+    return matched
+
+
 # Follow people by motion and overlap within this session.
 class PersonTracker:
     # Configure track lifetime and allowed motion.
@@ -451,17 +463,36 @@ class Monitor:
         self.events = []
         # Allow operation without auxiliary networks.
         self.aux = None
+        # Keep pose verification independent from object/device logic.
+        self.pose_net = None
         # Use matching object and pose exports.
         paths = [MODELS / name for name in ("yolo11n.onnx", "yolo11n-pose.onnx")]
         # Enable this pair only when both files exist.
         if all(p.exists() for p in paths):
             # Load the auxiliary models once.
-            if live:
-                from .inference import camera_networks
-                self.aux = camera_networks(paths)
-            else:
-                self.aux = tuple(cv2.dnn.readNet(str(p)) for p in paths)
-        else:
+            try:
+                if live:
+                    from .inference import camera_networks
+                    self.aux = camera_networks(paths)
+                else:
+                    self.aux = tuple(cv2.dnn.readNet(str(p)) for p in paths)
+                self.pose_net = self.aux[1]
+            except (cv2.error, OSError, RuntimeError, ValueError):
+                self.aux = None
+                self.pose_net = None
+        if self.pose_net is None:
+            # Load pose-only verification without enabling object devices.
+            pose_path = MODELS / "yolo11n-pose.onnx"
+            if pose_path.exists():
+                try:
+                    if live:
+                        from .inference import camera_networks
+                        self.pose_net = camera_networks((pose_path,))[0]
+                    else:
+                        self.pose_net = cv2.dnn.readNet(str(pose_path))
+                except (cv2.error, OSError, RuntimeError, ValueError):
+                    self.pose_net = None
+        if not self.aux and self.pose_net is None:
             # Explain how to restore pose checks.
             print("Auxiliary phone detection disabled. Run python -m tools.phone_models")
 
@@ -471,6 +502,7 @@ class Monitor:
         h, w = frame.shape[:2]
         self.workspaces = []
         poses, devices, zoom = [], [], []
+        pose_inference_failed = False
         if self.aux:
             inputs = phone.blob(frame)
             devices = phone.infer(self.aux[0], inputs, workspaces=self.workspaces)
@@ -485,6 +517,16 @@ class Monitor:
                 zoom = phone.hand_devices(self.aux[0], frame, search[offset:]+search[:offset],
                                           scored=True)
                 self.scan_index += 1
+        elif self.pose_net is not None:
+            inputs = phone.blob(frame)
+            try:
+                poses = [(b,k) for b,k in phone.infer(self.pose_net, inputs, pose=True)
+                         if body_visible(b,k)]
+            except Exception:
+                poses = []
+                pose_inference_failed = True
+            else:
+                pose_inference_failed = False
 
         people, nano, weak = [], [], []
         self.analysis_index += 1
@@ -547,20 +589,28 @@ class Monitor:
         if self.aux:
             # Ignore unsupported object boxes such as a chair or face fragment.
             return [b for b,_ in poses], phones
-        # Without pose support, report objects only, never infer use from proximity.
-        bodies = [b for b,_ in poses]
-        # Look for people missed by pose estimation.
-        for person in people:
-            # Skip bodies already represented by a pose.
-            if any(overlap(person,b) > .22 for b in bodies):
-                # Avoid tracking the same person twice.
-                continue
-            # Reject a body that duplicates a phone.
-            if any(overlap(person,p) > .42 for p in phones):
-                # Keep the device label for this region.
-                continue
-            # Retain remaining NanoDet bodies.
-            bodies.append(person)
+        if self.pose_net is not None:
+            if pose_inference_failed:
+                bodies = []
+            else:
+                bodies = verified_pose_people(
+                    [(b,k) for b,k in poses], phones
+                )
+        else:
+            # Preserve the existing NanoDet fallback when pose verification is unavailable.
+            bodies = [b for b,_ in poses]
+            # Look for people missed by pose estimation.
+            for person in people:
+                # Skip bodies already represented by a pose.
+                if any(overlap(person,b) > .22 for b in bodies):
+                    # Avoid tracking the same person twice.
+                    continue
+                # Reject a body that duplicates a phone.
+                if any(overlap(person,p) > .42 for p in phones):
+                    # Keep the device label for this region.
+                    continue
+                # Retain remaining NanoDet bodies only when pose verification is unavailable.
+                bodies.append(person)
         # Return the combined detections.
         return bodies, phones
 
