@@ -22,6 +22,69 @@ class ActivityTest(unittest.TestCase):
         self.assertFalse(body_visible([0,0,100,200],p))
         self.assertFalse(body_visible([0,0,100,200],np.zeros_like(p)))
 
+    def test_valid_standing_pose(self):
+        p = pose()
+        p[11:13,:2] = [(50,140),(90,140)]
+        p[11:13,2] = .95
+        self.assertTrue(body_visible([0,0,100,200],p))
+
+    def test_valid_seated_pose(self):
+        p = pose()
+        p[11:13,:2] = [(55,120),(85,120)]
+        p[11:13,2] = .95
+        p[13:15,:2] = [(55,145),(85,145)]
+        p[13:15,2] = .95
+        self.assertTrue(body_visible([0,0,100,200],p))
+
+    def test_face_and_shoulders_without_lower_landmarks(self):
+        p = pose()
+        p[11:15,2] = .05
+        p[7:11,2] = .05
+        self.assertFalse(body_visible([0,0,100,200],p))
+
+    def test_valid_face_and_shoulders_with_plausible_arms(self):
+        p = pose()
+        p[11:17,2] = .05
+        self.assertTrue(body_visible([0,0,100,200],p))
+
+    def test_face_and_shoulders_with_impossible_arm_geometry(self):
+        p = pose()
+        p[11:17,2] = .05
+        p[7:11,1] = 170
+        self.assertFalse(body_visible([0,0,100,200],p))
+
+    def test_face_and_shoulders_with_valid_raised_arms(self):
+        p = pose()
+        p[11:17,2] = .05
+        p[7:11,:2] = [(60,55),(80,55),(55,45),(85,45)]
+        p[7:11,2] = .95
+        self.assertTrue(body_visible([0,0,100,200],p))
+
+    def test_reversed_face_and_shoulders(self):
+        p = pose()
+        p[:5,1] = 90
+        self.assertFalse(body_visible([0,0,100,200],p))
+
+    def test_shoulders_outside_person_box(self):
+        p = pose()
+        p[5,0] = -1
+        self.assertFalse(body_visible([0,0,100,200],p))
+
+        p = pose()
+        p[6,0] = 101
+        self.assertFalse(body_visible([0,0,100,200],p))
+
+    def test_implausible_shoulder_spacing(self):
+        p = pose()
+        p[5,0] = 70
+        p[6,0] = 70
+        self.assertFalse(body_visible([0,0,100,200],p))
+
+        p = pose()
+        p[5,1] = 70
+        p[6,1] = 130
+        self.assertFalse(body_visible([0,0,100,200],p))
+
     def test_posture_and_repeated_approach(self):
         activity = Activity(1.2)
         p = pose()

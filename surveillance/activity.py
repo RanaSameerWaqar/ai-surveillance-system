@@ -5,12 +5,66 @@ import numpy as np
 
 
 def body_visible(box, points):
+    if points.shape != (17, 3):
+        return False
+    x, y, w, h = box
+    if w <= 0 or h <= 0:
+        return False
+
     visible = points[:, 2] >= .45
     if not visible[5:7].all() or np.count_nonzero(visible[5:]) < 4:
         return False
-    span = np.linalg.norm(points[5, :2] - points[6, :2])
-    return span >= max(6, .11 * box[2]) and (
-        visible[:5].sum() >= 2 or visible[11:13].all())
+
+    shoulders = points[5:7, :2]
+    if np.any(shoulders[:, 0] < x) or np.any(shoulders[:, 0] > x+w):
+        return False
+    if np.any(shoulders[:, 1] < y) or np.any(shoulders[:, 1] > y+h):
+        return False
+
+    span = np.linalg.norm(shoulders[0] - shoulders[1])
+    if span < max(6, .11 * w):
+        return False
+
+    shoulder_y = float(shoulders[:, 1].mean())
+    vertical_shoulder_gap = abs(float(shoulders[0, 1] - shoulders[1, 1]))
+    if vertical_shoulder_gap > max(.12 * span, .12 * h):
+        return False
+
+    face = points[:5]
+    face_visible = face[face[:, 2] >= .45, :2]
+    if len(face_visible):
+        face_y = float(face_visible[:, 1].min())
+        if face_y >= shoulder_y - max(2, .06 * span):
+            return False
+
+    hips = points[11:13]
+    hips_visible = hips[:, 2] >= .45
+    if hips_visible.all():
+        hip_points = hips[:, :2]
+        if np.any(hip_points[:, 0] < x) or np.any(hip_points[:, 0] > x+w):
+            return False
+        if np.any(hip_points[:, 1] < y) or np.any(hip_points[:, 1] > y+h):
+            return False
+        if float(hip_points[:, 1].mean()) <= shoulder_y:
+            return False
+        if float(hip_points[:, 1].mean()) - shoulder_y < max(4, .08 * h):
+            return False
+
+    if len(face_visible) >= 2 and not hips_visible.all():
+        arms = points[7:11]
+        arm_visible = arms[:, 2] >= .45
+        if np.count_nonzero(arm_visible) < 2:
+            return False
+        arm_points = arms[arm_visible, :2]
+        if np.any(arm_points[:, 0] < x) or np.any(arm_points[:, 0] > x+w):
+            return False
+        if np.any(arm_points[:, 1] < y) or np.any(arm_points[:, 1] > y+h):
+            return False
+        if np.any(arm_points[:, 1] > shoulder_y + 2 * span):
+            return False
+        return True
+
+    return len(face_visible) >= 2 or hips_visible.all()
 
 
 def hand_distance(points, box):
