@@ -57,6 +57,54 @@ class Tests(unittest.TestCase):
         # Reject a stale streak.
         self.assertFalse(check.update([box], 2))
 
+    def test_fallback_person_requires_repeated_matching_observations(self):
+        with patch("surveillance.monitor.cv2.dnn.readNet"):
+            monitor = Monitor()
+        monitor.pose_net = None
+        monitor.models.clear()
+        frame = np.zeros((240,320,3),np.uint8)
+        person = [0,0,100,200]
+
+        with patch.object(monitor,"detect",return_value=([person],[])):
+            self.assertEqual(monitor.analyze(frame,0)[0],[])
+            self.assertEqual(monitor.analyze(frame,.2)[0],[])
+            confirmed = monitor.analyze(frame,.41)
+        self.assertEqual(confirmed,( [(person,"person")], False ))
+
+    def test_fallback_single_frame_and_intermittent_false_positives_are_rejected(self):
+        with patch("surveillance.monitor.cv2.dnn.readNet"):
+            monitor = Monitor()
+        monitor.pose_net = None
+        monitor.models.clear()
+        frame = np.zeros((240,320,3),np.uint8)
+        person = [0,0,100,200]
+
+        with patch.object(monitor,"detect",return_value=([person],[])):
+            self.assertEqual(monitor.analyze(frame,0)[0],[])
+        with patch.object(monitor,"detect",return_value=([],[])):
+            self.assertEqual(monitor.analyze(frame,.2)[0],[])
+
+        intermittent = [[0,0,100,200],[300,0,100,200],[0,0,100,200]]
+        with patch.object(monitor,"detect",return_value=([intermittent[0]],[])):
+            self.assertEqual(monitor.analyze(frame,1)[0],[])
+        with patch.object(monitor,"detect",return_value=([intermittent[1]],[])):
+            self.assertEqual(monitor.analyze(frame,1.2)[0],[])
+        with patch.object(monitor,"detect",return_value=([intermittent[2]],[])):
+            self.assertEqual(monitor.analyze(frame,1.41)[0],[])
+
+    def test_pose_verified_person_is_not_delayed_by_fallback_confirmation(self):
+        with patch("surveillance.monitor.cv2.dnn.readNet"):
+            monitor = Monitor()
+        monitor.pose_net = object()
+        monitor.models.clear()
+        frame = np.zeros((240,320,3),np.uint8)
+        person = [0,0,100,200]
+
+        with patch.object(monitor,"detect",return_value=([person],[])):
+            marks, fight = monitor.analyze(frame,0)
+        self.assertEqual(marks,[(person,"person")])
+        self.assertFalse(fight)
+
     # Check separate class suppression.
     def test_boxes(self):
         # Allocate a small COCO output grid.

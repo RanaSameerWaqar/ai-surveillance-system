@@ -448,6 +448,8 @@ class Monitor:
         self.last = -1
         # Keep smoking streaks separate.
         self.smoking = Confirmation(confirmation_gap)
+        # Confirm fallback person detections independently of smoking evidence.
+        self.fallback_people = Confirmation(confirmation_gap)
         # Keep phone handling history per person.
         self.handling = phone.Handling(track_max_age if live else confirmation_gap, window=5 if live else 4)
         self.last_devices = []
@@ -620,6 +622,12 @@ class Monitor:
         self.events = []
         # Detect current people and devices.
         people, phones = self.detect(frame)
+        if self.pose_net is None:
+            confirmed_people = self.fallback_people.update(people, now)
+            people = [person for person in people if tuple(person) in confirmed_people]
+        else:
+            # Pose-verified detections use the existing immediate path.
+            self.fallback_people.previous = []
         # Keep a transient proposal available to handling logic without
         # flashing a label on a person or desk in the live preview.
         marks = []
