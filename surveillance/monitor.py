@@ -21,7 +21,7 @@ from .paths import MODELS
 from .phone import proposals, encode
 # Use the shared phone detection helpers.
 from . import phone
-from .activity import Activity, body_visible, hand_distance
+from .activity import Activity, body_visible, hand_distance, mouth_state, upper_scale
 # Prepare timestamped event captures.
 from .snapshots import Event, SnapshotWriter, event_time, positive_seconds
 # Reuse feature extraction and scoring helpers.
@@ -259,6 +259,38 @@ def verified_pose_people(poses, phones=()):
     return matched
 
 
+def room_poses(net, frame, poses, index):
+    """Refine distant people in one overlapping room section per live pass."""
+    h, w = frame.shape[:2]
+    # Webcams and close-up scenes do not benefit from splitting the view.
+    if w < 1280 or (poses and all(b[2] > .30*w for b,_ in poses)):
+        return poses
+    # Hold the same side for a confirmation window before rotating.
+    width = round(.58*w)
+    left = 0 if (index//4)%2 == 0 else w-width
+    top = round(.08*h)
+    bottom = round(.90*h)
+    tile = frame[top:bottom, left:left+width]
+    result = list(poses)
+    for local, points in phone.infer(net, phone.blob(tile), pose=True):
+        # Discard fragments cut through by the internal tile edge.
+        x,y,bw,bh = local
+        if (left and x < 3) or (not left and x+bw >= width-3):
+            continue
+        if not body_visible(local, points):
+            continue
+        box = [x+left,y+top,bw,bh]
+        points = points.copy()
+        points[:,:2] += [left,top]
+        # Prefer the clearer pair of wrists when views cover the same body.
+        best = max(range(len(result)), key=lambda i: overlap(box,result[i][0]), default=None)
+        if best is None or overlap(box,result[best][0]) < .28:
+            result.append((box,points))
+        elif points[9:11,2].sum() > result[best][1][9:11,2].sum():
+            result[best] = (box,points)
+    return result
+
+
 # Follow people by motion and overlap within this session.
 class PersonTracker:
     # Configure track lifetime and allowed motion.
@@ -454,6 +486,7 @@ class Monitor:
         self.handling = phone.Handling(track_max_age if live else confirmation_gap, window=5 if live else 4)
         self.last_devices = []
         self.workspaces = []
+        self.drinks = []
         self.scan_index = 0
         self.candidate_count = 0
         self.analysis_index = 0
@@ -503,13 +536,16 @@ class Monitor:
         # Keep the original frame dimensions.
         h, w = frame.shape[:2]
         self.workspaces = []
+        self.drinks = []
         poses, devices, zoom = [], [], []
         pose_inference_failed = False
         if self.aux:
             inputs = phone.blob(frame)
-            devices = phone.infer(self.aux[0], inputs, workspaces=self.workspaces)
+            devices = phone.infer(self.aux[0], inputs, workspaces=self.workspaces, drinks=self.drinks)
             poses = [(b,k) for b,k in phone.infer(self.aux[1], inputs, pose=True)
                      if body_visible(b,k)]
+            if self.live:
+                poses = room_poses(self.aux[1], frame, poses, self.analysis_index)
             # Search other people's hands even if a phone is already visible on a desk.
             search = [(b,k) for b,k in poses if not any(
                 confidence >= .55 and hand_distance(k,box) < .24
@@ -556,11 +592,15 @@ class Monitor:
                 continue
             both = any(overlap(box,b)>.35 for b,_ in devices) and any(
                 overlap(box,b)>.35 for b,_ in zoom)
-            if phone.near_face(box,poses):
+            # An independently detected device with a gripping hand can pass
+            # near the face even when the crop classifier sees mostly skin.
+            grips = [phone.grip(k,box) for _,k in poses]
+            held = any(g is not None and g.held for g in grips)
+            if phone.near_face(box,poses) and not (held and (both or confidence >= .5)):
                 # Verify close face and hand crops independently, even at high confidence.
                 uncertain.append(box)
             elif (confidence >= .55 or both or any(overlap(box,b)>.35 for b in nano)
-                  or (confidence >= .35 and any(phone.grip(k,box) is not None for _,k in poses))):
+                  or (confidence >= .35 and any(g is not None for g in grips))):
                 accepted.append(box)
             else:
                 uncertain.append(box)
@@ -645,23 +685,48 @@ class Monitor:
         self.last_devices = [(now,box) for box in phones]
         # Collect smoking candidates before confirmation.
         candidates = []
+        repeated = set()
         # Evaluate each visible person.
         for person, tid in zip(people,track_ids):
-            if self.aux and (tid in matched_tracks or tid not in poses
-                             or not self.activity.smoking_motion(tid, poses[tid], now)):
-                continue
+            confirmed_motion = False
+            if self.aux:
+                if tid not in poses:
+                    continue
+                points = poses[tid]
+                # A phone, bottle or cup in the hand can mimic a smoking gesture.
+                if tid in matched_tracks or any(hand_distance(points,b) < .23
+                                                for b in phones + self.drinks):
+                    self.activity.gestures.pop(tid, None)
+                    self.activity.smoke_votes.pop(tid, None)
+                    continue
+                confirmed_motion = self.activity.smoking_motion(tid, points, now)
+                if mouth_state(points) is not True:
+                    continue
             # Read the person rectangle.
             a, b, c, d = person
             # Skip tiny crops and disabled models.
             if "smoking" in self.models and min(c, d) >= 48:
                 # Focus on the upper body.
                 crop = frame[b:b+int(.65*d), a:a+c]
+                if self.aux:
+                    # Center on the face and hand instead of including the desk.
+                    x,y = points[0,:2]
+                    radius = max(24, round(.68*upper_scale(points)))
+                    crop = frame[max(0,int(y-.72*radius)):int(y+1.28*radius),
+                                 max(0,int(x-radius)):int(x+radius)]
+                    if min(crop.shape[:2]) < 32:
+                        continue
                 # Apply the behavior probability threshold.
-                if score(self.models["smoking"], self.encoder(crop)) >= .8:
+                positive = score(self.models["smoking"], self.encoder(crop)) >= .8
+                if self.aux:
+                    supported = self.activity.smoke_evidence(tid, now, positive)
+                    if confirmed_motion and supported:
+                        repeated.add(tuple(person))
+                if positive and (not self.aux or confirmed_motion):
                     # Remember positive body boxes.
                     candidates.append(person)
         # Require repeated smoking evidence.
-        smoking = self.smoking.update(candidates, now)
+        smoking = self.smoking.update(candidates, now) | repeated
         # Build independent alerts for each tracked person.
         for person, tid in zip(people, track_ids):
             # Start with a clean label list.

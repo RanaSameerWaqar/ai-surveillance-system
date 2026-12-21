@@ -4,6 +4,16 @@ from itertools import combinations
 import numpy as np
 
 
+def upper_scale(points):
+    """Side views compress shoulder width. Use visible head height as a floor."""
+    shoulders = points[5:7, :2]
+    span = float(np.linalg.norm(shoulders[0]-shoulders[1]))
+    if points[0,2] >= .5:
+        height = float(shoulders[:,1].mean()-points[0,1])
+        span = max(span, min(2.5*span, .95*height))
+    return max(8., span)
+
+
 def body_visible(box, points):
     if points.shape != (17, 3):
         return False
@@ -60,7 +70,7 @@ def body_visible(box, points):
             return False
         if np.any(arm_points[:, 1] < y) or np.any(arm_points[:, 1] > y+h):
             return False
-        if np.any(arm_points[:, 1] > shoulder_y + 2 * span):
+        if np.any(arm_points[:, 1] > shoulder_y + 2 * upper_scale(points)):
             return False
         return True
 
@@ -74,8 +84,7 @@ def hand_distance(points, box):
         return float("inf")
     x, y, w, h = box
     delta = np.maximum(np.abs(wrists - [x+w/2, y+h/2]) - [w/2, h/2], 0)
-    span = np.linalg.norm(points[5, :2] - points[6, :2])
-    return float(np.min(np.linalg.norm(delta, axis=1))) / max(span, 6)
+    return float(np.min(np.linalg.norm(delta, axis=1))) / upper_scale(points)
 
 
 def mouth_state(points):
@@ -87,8 +96,14 @@ def mouth_state(points):
     hands = hands[hands[:, 2] >= .5, :2]
     if not len(hands):
         return None
-    span = np.linalg.norm(points[5, :2] - points[6, :2])
-    distance = np.min(np.linalg.norm(hands - mouth, axis=1)) / max(span, 6)
+    span = upper_scale(points)
+    distance = np.min(np.linalg.norm(hands - mouth, axis=1)) / span
+    # Estimate fingertips from a bent forearm when the wrist is below the lips.
+    for i in (9, 10):
+        wrist, elbow = points[i], points[i-2]
+        if min(wrist[2], elbow[2]) >= .5 and wrist[1] < elbow[1]:
+            tip = wrist[:2] + np.clip((wrist[:2]-elbow[:2])*.28, -.18*span, .18*span)
+            distance = min(distance, np.linalg.norm(tip-mouth)/span)
     if distance <= .36:
         return True
     if distance >= .65:
@@ -103,6 +118,16 @@ class Activity:
         self.observations = deque(maxlen=256)
         self.pairs = {}
         self.gestures = {}
+        self.smoke_votes = {}
+
+    def smoke_evidence(self, tid, now, positive):
+        """Two visually supported approaches can be separated by a lowered hand."""
+        times = self.smoke_votes.setdefault(tid, deque(maxlen=8))
+        while times and now-times[0] > 30:
+            times.popleft()
+        if positive:
+            times.append(now)
+        return positive and len(times) >= 2 and now-times[0] >= 1.5
 
     def smoking_motion(self, tid, points, now):
         # A resting hand cannot start an alert. Require two approaches.
@@ -146,7 +171,8 @@ class Activity:
                 if value > threshold:
                     moving.add(tid)
         self.previous = {tid:(now,p) for tid,p in poses.items()}
-        self.gestures = {k:v for k,v in self.gestures.items() if k in poses}
+        self.gestures = {k:v for k,v in self.gestures.items() if now-v[0] <= self.gap}
+        self.smoke_votes = {k:v for k,v in self.smoke_votes.items() if k in self.gestures}
         pairs = {}
         for a,b in combinations(sorted(moving), 2):
             p,q = poses[a],poses[b]

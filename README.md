@@ -94,6 +94,14 @@ The monitor processes frames locally, draws detection boxes, and prints the fram
 
 Phone alerts require at least three device observations in five live camera frames or four analyzed file frames over at least 0.4 seconds, with handling cues in at least two. A phone lying near someone or an isolated hand gesture should not create a usage event. Smoking and fight alerts also check pose and motion when the pose model is available.
 
+### Seated people in a shared room
+
+The live dashboard checks an overlapping section of wide, high-resolution frames for distant poses. It rotates between sides every four analysis passes. The phone check can recognize an upright phone supported near the lower edge or a landscape phone between both hands. It rejects ambiguous ownership and device centers inside detected laptop, mouse or keyboard regions. Overlap with a computer can hide a real phone.
+
+For smoking, the live monitor looks for repeated hand-to-mouth approaches and scores a crop around the face and hand. Nearby phones, cups and bottles suppress the smoking check. A gesture alone cannot establish smoking.
+
+Review stills under `avidence/phone_use/` and `avidence/smoking/`. The 60-second cooldown applies separately to each temporary track and category. Check positive examples and ordinary typing, mouse use, drinking and idle hands under the room's actual lighting. Accuracy on the training datasets does not measure performance in this room.
+
 Person tracks use temporary IDs local to each monitor instance; they are not employee identities and are not displayed. Live camera tracks are retained for 1.2 seconds and file tracks for 0.6 seconds after a missed detection, then expire; callers can configure this with `Monitor(track_max_age=seconds)`. Phone association uses current person detections only and is left unassigned when the nearest candidates are ambiguous. IDs may still switch when people overlap or remain occluded.
 
 **Review every alert manually.** Validate performance on authorized footage from the intended camera before using this prototype in a workplace. An alert alone cannot establish misconduct.
@@ -193,8 +201,22 @@ To rebuild the sample archives, run `python -m tools.subset smoking 100` and `py
 
 For an optional local Hikvision live view, follow the [camera setup guide](docs/camera.md).
 
-Double click Dashboard.cmd to open the local dashboard. Keep its console open.
-Run Run.cmd separately to capture new snapshots. The dashboard reads the three
-category folders in avidence every five seconds. Select a category to filter
-the gallery. Open a photo to review its annotations or download the original.
-Press Ctrl+C in the dashboard console to stop the server.
+| Camera | Start | Restart | Stop |
+| --- | --- | --- | --- |
+| SAP Room | Dashboard.cmd | RestartDashboard.cmd | StopDashboard.cmd |
+| Laptop webcam | WebcamDashboard.cmd | RestartWebcamDashboard.cmd | StopWebcamDashboard.cmd |
+
+Double-click the start file and keep its console open. Closing the browser tab
+leaves detection running. Use the corresponding stop file to release the camera.
+Run one dashboard at a time to reduce laptop load.
+
+The webcam dashboard requests 640 × 360 at 15 fps and defaults to camera 0.
+To try another camera, run `.\WebcamDashboard.cmd 1` in PowerShell. Close Run.cmd
+first if it already uses that webcam. No SAP Room credentials are needed.
+
+Both dashboards show live video and automatically save a startup photo and
+timestamped snapshots for phone use, smoking and fighting. Repeat captures
+for the same person and event have a 60-second cooldown. The webcam stores
+its own startup, phone_use, smoking and fighting folders under **avidence/webcam/**.
+Filter the gallery by category or open a photo to review or download it.
+Deleting photos in either dashboard affects only that dashboard's library.

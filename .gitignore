@@ -28,6 +28,7 @@ avidence/
 *.env.*
 !/.env.camera.example
 .camera.lock
+.webcam-*.lock
 camera.config*
 camera.*.local
 camera.ini

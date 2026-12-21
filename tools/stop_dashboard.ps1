@@ -1,3 +1,4 @@
+param([switch]$Webcam)
 # Select only surveillance processes launched from this project's Python environments.
 $ErrorActionPreference = "Stop"
 $root = Split-Path -Parent $PSScriptRoot
@@ -9,7 +10,8 @@ $interpreters = foreach ($environment in ".runtime", ".venv") {
 
 function Get-SurveillanceProcesses {
     $python = @(Get-CimInstance Win32_Process -Filter "Name='python.exe' OR Name='pythonw.exe'" |
-        Where-Object { $_.CommandLine -match '\s-m\s+surveillance\.(dashboard|camera|monitor)(\s|$)' })
+        Where-Object { $_.CommandLine -match '\s-m\s+surveillance\.(dashboard|camera|monitor)(\s|$)' -and
+            ($_.CommandLine -match '\s--webcam(?:\s|=|$)') -eq $Webcam.IsPresent })
     $owned = @($python | Where-Object {
         $_.ExecutablePath -in $interpreters -or
         ($_.CommandLine -match '^"?([^"]+?\.exe)"?\s' -and $Matches[1] -in $interpreters)

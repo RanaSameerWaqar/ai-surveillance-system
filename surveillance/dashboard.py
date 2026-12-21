@@ -1,4 +1,5 @@
 """Local viewer and evidence library management."""
+import argparse
 from hashlib import sha256
 from datetime import datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -126,6 +127,9 @@ class Viewer(BaseHTTPRequestHandler):
                 mime = "image/png" if path.suffix.lower() == ".png" else "image/jpeg"
             try:
                 data = path.read_bytes()
+                if route == "/" and self.server.webcam:
+                    data = data.replace(b"Evidence dashboard", b"Laptop webcam dashboard")
+                    data = data.replace(b"Delete all evidence", b"Delete all webcam evidence")
             except OSError:
                 return self.send_error(404)
         self.send_response(200)
@@ -142,19 +146,25 @@ class Viewer(BaseHTTPRequestHandler):
         self.wfile.write(data)
 
 
-def serve(root, port=0):
+def serve(root, port=0, *, webcam=False):
     server = ThreadingHTTPServer(("127.0.0.1", port), Viewer)
     server.live = None
+    server.webcam = webcam
     server.root = root
     server.photos = {}
     return server
 
 
 if __name__ == "__main__":
-    with serve(ROOT / "avidence") as server:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--webcam", type=int, nargs="?", const=0, help="Local camera index (default 0)")
+    args = parser.parse_args()
+    if args.webcam is not None and args.webcam < 0:
+        parser.error("Camera index must be nonnegative")
+    view = LiveView(webcam=args.webcam)
+    with serve(view.root, webcam=args.webcam is not None) as server:
         url = f"http://127.0.0.1:{server.server_port}"
         print("Dashboard", url, flush=True)
-        view = LiveView()
         try:
             if view.start():
                 server.live = view

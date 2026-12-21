@@ -97,6 +97,9 @@ def acquire(lock):
 def capture(camera, stop, send, once=False):
     os.environ["OPENCV_FFMPEG_CAPTURE_OPTIONS"] = "rtsp_transport;" + camera.transport
     timeout = [cv2.CAP_PROP_OPEN_TIMEOUT_MSEC, 8000, cv2.CAP_PROP_READ_TIMEOUT_MSEC, 8000]
+    # Leave CPU capacity for hand and pose inference on the same laptop.
+    if hasattr(cv2, "CAP_PROP_N_THREADS"):
+        timeout.extend([cv2.CAP_PROP_N_THREADS, 1])
     failures = 0
     while not stop.is_set():
         send(CONNECTING)
@@ -132,28 +135,76 @@ def capture(camera, stop, send, once=False):
         stop.wait(min(3600, camera.delay * 2 ** min(6, failures - 1)))
 
 
+def capture_webcam(index, stop, send, once=False):
+    """Read the built-in camera without opening the recorder configuration."""
+    while not stop.is_set():
+        send(CONNECTING)
+        stream = None
+        reason = OPEN_FAILED
+        try:
+            stream = cv2.VideoCapture(index)
+            if stream.isOpened():
+                # Some drivers negotiate a different resolution or frame rate.
+                stream.set(cv2.CAP_PROP_FRAME_WIDTH, 640)
+                stream.set(cv2.CAP_PROP_FRAME_HEIGHT, 360)
+                stream.set(cv2.CAP_PROP_FPS, 15)
+                next_frame = 0.
+                while not stop.is_set():
+                    ok, frame = stream.read()
+                    if not ok or frame is None or not frame.size:
+                        reason = LOST
+                        break
+                    now = monotonic()
+                    if now < next_frame:
+                        continue
+                    next_frame = now + 1/15
+                    h, w = frame.shape[:2]
+                    if w > 640:
+                        frame = cv2.resize(frame, (640, max(1, round(h*640/w))),
+                                           interpolation=cv2.INTER_AREA)
+                    send(0, frame)
+                    if once:
+                        return
+        except cv2.error:
+            reason = OPEN_FAILED
+        finally:
+            if stream is not None:
+                stream.release()
+        if once or stop.is_set():
+            if not stop.is_set():
+                send(reason)
+            return
+        send(reason)
+        stop.wait(5)
+
+
 def worker():
     # Only fixed status codes and raw BGR pixels cross the process boundary.
     out = sys.stdout.buffer
-    next_full = 0.
+    next_full = next_preview = 0.
     cv2.setNumThreads(1)
 
     def send(code, frame=None):
-        nonlocal next_full
+        nonlocal next_full, next_preview
         if frame is None:
-            next_full = 0.
+            next_full = next_preview = 0.
             out.write(HEADER.pack(0, code))
         else:
             h, w, _ = frame.shape
             now = monotonic()
             if w > 960 and now < next_full:
+                # Drain the stream even when no preview refresh is due.
+                if now < next_preview:
+                    return
                 # A 2304x1296 frame takes nearly 9 MB. Send intermediate
                 # frames at display size to keep the capture pipe draining.
                 frame = cv2.resize(frame, (960,max(1,round(h*960/w))))
                 h,w = frame.shape[:2]
                 w |= PREVIEW
             else:
-                next_full = now+.20
+                # Keep the 9 MB main stream from flooding the Windows pipe.
+                next_full = now+(.50 if w > 1920 else .20)
+            next_preview = now+.125
             out.write(HEADER.pack(w, h))
             out.write(memoryview(frame).cast("B"))
         out.flush()
@@ -164,6 +215,18 @@ def worker():
         stop.set()
 
     Thread(target=watch_parent, daemon=True).start()
+    if "--webcam" in sys.argv:
+        index = int(sys.argv[sys.argv.index("--webcam")+1])
+        # A webcam must never contend for the SAP Room recorder lock.
+        with (ROOT / f".webcam-{index}.lock").open("a+b") as lock:
+            lock.seek(0)
+            try:
+                acquire(lock)
+            except OSError:
+                send(BUSY)
+                return
+            capture_webcam(index, stop, send, "--once" in sys.argv)
+        return
     try:
         camera = load_camera()
         if camera is None:
@@ -181,9 +244,11 @@ def worker():
         capture(camera, stop, send, "--once" in sys.argv)
 
 
-def start_capture(once=False):
+def start_capture(once=False, webcam=None):
     # FFmpeg can print the authenticated URL even on routine failures.
     args = [sys.executable, "-m", "surveillance.camera"]
+    if webcam is not None:
+        args.extend(["--webcam", str(webcam)])
     if once:
         args.append("--once")
     env = os.environ.copy()

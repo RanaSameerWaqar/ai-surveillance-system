@@ -5,6 +5,7 @@ from typing import NamedTuple
 import cv2
 # Use vectorized image and model calculations.
 import numpy as np
+from .activity import upper_scale
 
 
 # Gather weak phone detections for a second opinion.
@@ -72,7 +73,7 @@ def blob(frame):
 
 
 # Decode one auxiliary inference pass.
-def infer(net, inputs, pose=False, workspaces=None):
+def infer(net, inputs, pose=False, workspaces=None, drinks=None):
     # Unpack source geometry.
     tensor, (x,y,scale,w,h) = inputs
     # Reuse the preprocessed tensor.
@@ -85,9 +86,14 @@ def infer(net, inputs, pose=False, workspaces=None):
         # Read laptop, mouse and keyboard boxes from the same COCO pass.
         if workspaces is not None:
             workspace_scores = rows[:, [67, 68, 70]].max(axis=1)
-            for index in np.flatnonzero(workspace_scores >= .35):
+            for index in np.flatnonzero((workspace_scores >= .35) & (workspace_scores >= rows[:,71])):
                 cx, cy, bw, bh = rows[index, :4]
                 workspaces.append(((cx-x-bw/2)/scale, (cy-y-bh/2)/scale, bw/scale, bh/scale))
+        # COCO bottle, wine glass and cup, after four geometry channels.
+        if drinks is not None:
+            for index in np.flatnonzero(rows[:,43:46].max(axis=1) >= .38):
+                cx,cy,bw,bh = rows[index,:4]
+                drinks.append(((cx-x-bw/2)/scale,(cy-y-bh/2)/scale,bw/scale,bh/scale))
         # Reject anchors that favor another object, including remotes and books.
         rows = rows[rows[:,column] >= rows[:,4:].max(axis=1)]
     # Discard weak predictions before box conversion.
@@ -135,7 +141,7 @@ def hand_devices(net, frame, poses, *, scored=False):
     from .activity import hand_distance
     regions = []
     for box, points in poses:
-        span = np.linalg.norm(points[5,:2]-points[6,:2])
+        span = upper_scale(points)
         for index in (9,10):
             x,y,confidence = points[index]
             if confidence < .4:
@@ -214,7 +220,7 @@ def grip(points, box):
     """Return a visible gripping hand and the strength of the handling cue."""
     x,y,w,h = box
     center = np.array([x+w/2, y+h/2])
-    span = max(8., np.linalg.norm(points[5,:2]-points[6,:2]))
+    span = upper_scale(points)
     if not .09*span <= max(w,h) <= .78*span or max(w,h) > 3.8*min(w,h):
         return None
     wrists = []
@@ -236,7 +242,17 @@ def grip(points, box):
     raised = points[i-2,2] >= .4 and points[i,1] < points[i-2,1]-.10*span
     above = center[1] < points[i,1]-.07*span
     # A device lying beside a typing hand is not evidence of a grip.
-    held = (raised and above) or (len(wrists)==2 and above and h>w)
+    # A seated person can hold a phone upright with both elbows on the table.
+    # Require contact at the lower end and substantial clearance above the wrist.
+    shoulder_y = float(points[5:7,1].mean())
+    chest = shoulder_y - .35*span <= center[1] <= shoulder_y + .85*span
+    bottom_grip = (chest and points[i,1] < shoulder_y + .84*span
+                   and distance <= .10 and h >= 1.18*w
+                   and center[1] + .18*h <= points[i,1] <= y+h+.10*span)
+    # A level two-handed grip can also support a landscape phone.
+    straddled = min(points[9:11,0]) < center[0] < max(points[9:11,0])
+    two_hands = len(wrists)==2 and above and (h>w or (chest and straddled))
+    held = (raised and above) or two_hands or bottom_grip
     return Grip(distance, i, center, points[i,:2].copy(), span, bool(held))
 
 
@@ -280,9 +296,12 @@ class Handling:
             if history:
                 previous = next(g for _,g,_ in reversed(history) if g is not None)
                 travel = current.center - previous.center
-                if previous.side != current.side or np.linalg.norm(travel)>1.25*current.span:
+                # The closest wrist may alternate while typing on a held phone.
+                switched = previous.side != current.side
+                if (np.linalg.norm(travel)>1.25*current.span or
+                        (switched and np.linalg.norm(travel)>.28*current.span)):
                     history = []
-                else:
+                elif not switched:
                     # Require the device itself to move together with the wrist.
                     moving = (np.linalg.norm(travel)>.13*current.span and
                               np.linalg.norm(travel-(current.hand-previous.hand))<.12*current.span)

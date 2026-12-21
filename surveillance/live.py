@@ -8,11 +8,16 @@ import cv2
 
 from . import camera, heads
 from .monitor import Monitor, draw_marks
+from .paths import ROOT
 from .snapshots import Event, SnapshotWriter
 
 
 class LiveView:
-    def __init__(self):
+    def __init__(self, webcam=None):
+        self.webcam = webcam
+        self.root = ROOT / "avidence"
+        if webcam is not None:
+            self.root = self.root / "webcam"
         self.changed = Condition()
         self.pending = None
         self.display = None
@@ -23,20 +28,21 @@ class LiveView:
         self.generation = 0
         self.closed = False
         self.process = None
-        self.name = "Camera"
+        self.name = "Camera" if webcam is None else f"Laptop Webcam {webcam}"
         self.state = ("Starting", [], None)
         self.threads = []
         self.metrics = {}
 
     def start(self):
-        try:
-            config = camera.load_camera()
-        except ValueError:
-            self.state = (camera.STATUS[camera.INVALID], [], None)
-            return True
-        if config is None:
-            return False
-        self.name = config.name
+        if self.webcam is None:
+            try:
+                config = camera.load_camera()
+            except ValueError:
+                self.state = (camera.STATUS[camera.INVALID], [], None)
+                return True
+            if config is None:
+                return False
+            self.name = config.name
         # Leave CPU time for the decoder and browser on dual core machines.
         cv2.setNumThreads(min(2, cv2.getNumThreads()))
         tasks = [self.preview, self.analyze, self.receive]
@@ -79,10 +85,12 @@ class LiveView:
             with self.changed:
                 if self.closed:
                     return
-                self.process = camera.start_capture()
+                self.process = camera.start_capture(webcam=self.webcam)
             for code, frame in camera.packets(self.process):
                 if code not in (0, camera.PREVIEW):
                     message = camera.STATUS[code]
+                    if self.webcam is not None and code == camera.OPEN_FAILED:
+                        message = "Webcam unavailable. Check Windows camera access and close other camera apps"
                     if code in (camera.BUSY, camera.INVALID):
                         self.disconnect(message)
                         return
@@ -108,7 +116,7 @@ class LiveView:
                     if not code and not startup_saved and now >= retry_at:
                         retry_at = now + 5
                         try:
-                            startup_saved = bool(SnapshotWriter().save(
+                            startup_saved = bool(SnapshotWriter(self.root).save(
                                 frame, [Event("startup", "Camera startup")], now, stamp, "Live"))
                         except OSError:
                             startup_saved = False
@@ -169,7 +177,7 @@ class LiveView:
             scale = min(1., 960/shape[1])
             if frame.shape[1] > 960:
                 frame = cv2.resize(frame, None, fx=scale, fy=scale, interpolation=cv2.INTER_LINEAR)
-            if overlay is not None and 0 <= now-overlay[0] <= 1.6 and shape == overlay[1]:
+            if overlay is not None and 0 <= now-overlay[0] <= 2.5 and shape == overlay[1]:
                 _, _, marks, fight, labels, events, writer = overlay
                 people = [b for b,label in marks if label!="phone"]
                 if scale < 1:
@@ -217,7 +225,7 @@ class LiveView:
                 if session != generation:
                     if session is not None:
                         monitor = Monitor(track_max_age=2.5, confirmation_gap=1.8, live=True)
-                    writer = SnapshotWriter()
+                    writer = SnapshotWriter(self.root)
                     session = generation
                     # Load models once, then skip frames from startup.
                     with self.changed:
@@ -239,6 +247,7 @@ class LiveView:
                     if generation != self.generation or self.closed:
                         continue
                     self.metrics.update(people=len(monitor.poses),
+                                        source_width=frame.shape[1], source_height=frame.shape[0],
                                         phones=sum(label=="phone" for _,label in marks),
                                         wrists=sum(int((k[9:11,2]>=.4).sum()) for k in monitor.poses.values()),
                                         candidates=monitor.candidate_count,
