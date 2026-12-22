@@ -1,5 +1,7 @@
 # Parse command-line options and display usage help.
 import argparse
+# Choose the Windows camera backend that opens the laptop webcam.
+import os
 # Keep a bounded rolling window.
 from collections import deque
 # Handle calendar dates and precise time offsets.
@@ -21,7 +23,8 @@ from .paths import MODELS
 from .phone import proposals, encode
 # Use the shared phone detection helpers.
 from . import phone
-from .activity import Activity, body_visible, hand_distance, mouth_state, upper_scale
+from .activity import (Activity, body_visible, hand_at_mouth, hand_distance, mouth_state,
+                       room_visible, upper_scale)
 # Prepare timestamped event captures.
 from .snapshots import Event, SnapshotWriter, event_time, positive_seconds
 # Reuse feature extraction and scoring helpers.
@@ -259,36 +262,122 @@ def verified_pose_people(poses, phones=()):
     return matched
 
 
+def webcam_upper_body(box, points, width, height):
+    """Allow a close seated user whose hands are cropped below the camera."""
+    x, y, w, h = box
+    if points.shape != (17, 3) or w < .32*width or y+h < .88*height:
+        return False
+    px, py, confidence = points.T
+    visible = ((confidence >= .45) & (px >= x) & (px <= x+w)
+               & (py >= y) & (py <= y+h))
+    # Laptop framing often keeps the face and shoulders while wrists sit
+    # below the image. Hands can still appear later for phone or smoking.
+    if not visible[5:7].all():
+        return False
+    span = abs(px[5]-px[6])
+    if span < .22*w or abs(py[5]-py[6]) > .55*span:
+        return False
+    face = visible[:5] & (py[:5] < py[5:7].mean()-.08*span)
+    return np.count_nonzero(face) >= 2
+
+
+def unique_poses(poses, threshold=.45):
+    """Keep the larger pose when two boxes cover the same person."""
+    kept = []
+    for box, points in sorted(poses, key=lambda item: -(item[0][2] * item[0][3])):
+        if all(overlap(box, other) < threshold for other, _ in kept):
+            kept.append((box, points))
+    return kept
+
+
+def room_tiles(width, height):
+    """Four overlapping main-stream windows so distant desks stay large enough."""
+    tile_w, tile_h = round(.58*width), round(.62*height)
+    return (
+        (0, 0, tile_w, tile_h),
+        (width-tile_w, 0, tile_w, tile_h),
+        (0, height-tile_h, tile_w, tile_h),
+        (width-tile_w, height-tile_h, tile_w, tile_h),
+    )
+
+
 def room_poses(net, frame, poses, index):
-    """Refine distant people in one overlapping room section per live pass."""
+    """Refine distant people in overlapping room sections on each live pass."""
     h, w = frame.shape[:2]
     # Webcams and close-up scenes do not benefit from splitting the view.
     if w < 1280 or (poses and all(b[2] > .30*w for b,_ in poses)):
         return poses
-    # Hold the same side for a confirmation window before rotating.
-    width = round(.58*w)
-    left = 0 if (index//4)%2 == 0 else w-width
-    top = round(.08*h)
-    bottom = round(.90*h)
-    tile = frame[top:bottom, left:left+width]
+    tiles = room_tiles(w, h)
+    # Two tiles per pass keep main-stream CPU bounded while covering the room.
+    chosen = (tiles[index % 4], tiles[(index + 2) % 4])
     result = list(poses)
-    for local, points in phone.infer(net, phone.blob(tile), pose=True):
-        # Discard fragments cut through by the internal tile edge.
-        x,y,bw,bh = local
-        if (left and x < 3) or (not left and x+bw >= width-3):
-            continue
-        if not body_visible(local, points):
-            continue
-        box = [x+left,y+top,bw,bh]
-        points = points.copy()
-        points[:,:2] += [left,top]
-        # Prefer the clearer pair of wrists when views cover the same body.
-        best = max(range(len(result)), key=lambda i: overlap(box,result[i][0]), default=None)
-        if best is None or overlap(box,result[best][0]) < .28:
-            result.append((box,points))
-        elif points[9:11,2].sum() > result[best][1][9:11,2].sum():
-            result[best] = (box,points)
+    for left, top, width, height in chosen:
+        tile = frame[top:top+height, left:left+width]
+        for local, points in phone.infer(net, phone.blob(tile), pose=True, min_score=.38):
+            # Discard fragments cut through by an internal tile edge.
+            x,y,bw,bh = local
+            if ((left and x < 3) or (left+width < w and x+bw >= width-3)
+                    or (top and y < 3) or (top+height < h and y+bh >= height-3)):
+                continue
+            if not room_visible(local, points):
+                continue
+            box = [x+left,y+top,bw,bh]
+            points = points.copy()
+            points[:,:2] += [left,top]
+            # Prefer the clearer pair of wrists when views cover the same body.
+            best = max(range(len(result)), key=lambda i: overlap(box,result[i][0]), default=None)
+            if best is None or overlap(box,result[best][0]) < .28:
+                result.append((box,points))
+            elif points[9:11,2].sum() > result[best][1][9:11,2].sum():
+                result[best] = (box,points)
     return result
+
+
+def crop_pose(net, frame, box):
+    """Run pose on one person crop and map landmarks back to the frame."""
+    h, w = frame.shape[:2]
+    x, y, bw, bh = [int(v) for v in box]
+    pad = max(10, round(.18 * max(bw, bh)))
+    x1, y1 = max(0, x-pad), max(0, y-pad)
+    x2, y2 = min(w, x+bw+pad), min(h, y+bh+pad)
+    crop = frame[y1:y2, x1:x2]
+    if min(crop.shape[:2]) < 32:
+        return None
+    found = phone.infer(net, phone.blob(crop), pose=True, min_score=.30)
+    if not found:
+        return None
+    local, points = max(found, key=lambda item: item[0][2] * item[0][3])
+    mapped = [local[0]+x1, local[1]+y1, local[2], local[3]]
+    points = points.copy()
+    points[:, :2] += [x1, y1]
+    if overlap(mapped, box) < .20 and overlap(box, mapped) < .20:
+        return None
+    return mapped, points
+
+
+def room_devices(net, frame, index, workspaces=None, drinks=None, people=None,
+                 person_cutoff=.35):
+    """Search the current analysis tiles for people and phones missed in the full frame."""
+    h, w = frame.shape[:2]
+    if w < 1280:
+        return []
+    tiles = room_tiles(w, h)
+    found = []
+    for left, top, width, height in (tiles[index % 4], tiles[(index + 2) % 4]):
+        tile = frame[top:top+height, left:left+width]
+        local_workspaces, local_drinks, local_people = [], [], []
+        for box, confidence in phone.infer(net, phone.blob(tile),
+                                           workspaces=local_workspaces, drinks=local_drinks,
+                                           people=local_people, person_cutoff=person_cutoff):
+            mapped = [box[0]+left, box[1]+top, box[2], box[3]]
+            found.append((mapped, confidence))
+        if people is not None:
+            people.extend([a+left, b+top, c, d] for a,b,c,d in local_people)
+        if workspaces is not None:
+            workspaces.extend((a+left, b+top, c, d) for a,b,c,d in local_workspaces)
+        if drinks is not None:
+            drinks.extend((a+left, b+top, c, d) for a,b,c,d in local_drinks)
+    return found
 
 
 # Follow people by motion and overlap within this session.
@@ -436,7 +525,8 @@ class Confirmation:
 # Own the networks and state for one input source.
 class Monitor:
     # Keep trackers isolated between monitor sessions.
-    def __init__(self, track_max_age=.6, confirmation_gap=.6, live=False):
+    def __init__(self, track_max_age=.6, confirmation_gap=.6, live=False, webcam=False):
+        self.webcam = webcam
         self.confirmation_gap = confirmation_gap
         self.activity = Activity(confirmation_gap)
         self.poses = {}
@@ -483,7 +573,8 @@ class Monitor:
         # Confirm fallback person detections independently of smoking evidence.
         self.fallback_people = Confirmation(confirmation_gap)
         # Keep phone handling history per person.
-        self.handling = phone.Handling(track_max_age if live else confirmation_gap, window=5 if live else 4)
+        self.handling = phone.Handling(track_max_age if live else confirmation_gap,
+                                       window=5 if live else 4, webcam=webcam or live)
         self.last_devices = []
         self.workspaces = []
         self.drinks = []
@@ -538,14 +629,51 @@ class Monitor:
         self.workspaces = []
         self.drinks = []
         poses, devices, zoom = [], [], []
+        yolo_people = []
         pose_inference_failed = False
         if self.aux:
             inputs = phone.blob(frame)
-            devices = phone.infer(self.aux[0], inputs, workspaces=self.workspaces, drinks=self.drinks)
-            poses = [(b,k) for b,k in phone.infer(self.aux[1], inputs, pose=True)
-                     if body_visible(b,k)]
+            devices = phone.infer(self.aux[0], inputs, workspaces=self.workspaces,
+                                  drinks=self.drinks, people=yolo_people)
+            raw_poses = phone.infer(self.aux[1], inputs, pose=True)
+            poses = [(b,k) for b,k in raw_poses
+                     if body_visible(b,k) or (self.webcam and webcam_upper_body(b,k,w,h))
+                     or (self.live and not self.webcam and room_visible(b,k))]
+            # Cropped torsos can hide the face and shoulders. Keep the pose when
+            # pretrained YOLO11n also marks the same body as a person.
+            for box, points in raw_poses:
+                if any(overlap(box, other) > .30 for other,_ in poses):
+                    continue
+                if any(overlap(box, person) > .30 for person in yolo_people):
+                    poses.append((box, points))
             if self.live:
                 poses = room_poses(self.aux[1], frame, poses, self.analysis_index)
+                if not self.webcam and w >= 1280:
+                    # Use one overlapping tile pair per pass. Never recycle old
+                    # wrist coordinates as fresh observations for event voting.
+                    devices.extend(room_devices(self.aux[0], frame, self.analysis_index,
+                                                self.workspaces, self.drinks, yolo_people,
+                                                person_cutoff=.35))
+                    poses = unique_poses(poses, threshold=.45)
+                    # Preserve a seated pose supported by the person detector
+                    # even when the occupant faces away from the camera.
+                    poses = [(box, points) for box, points in poses
+                             if body_visible(box, points)
+                             or np.count_nonzero(points[:5, 2] >= .40) >= 2
+                             or (room_visible(box, points) and any(
+                                 overlap(box, p) > .30 for p in yolo_people))]
+                    # Recover one missing body per pass before evaluating grips.
+                    # Multiple overlapping person anchors must not each run a network.
+                    missing = []
+                    for box in yolo_people:
+                        if (all(overlap(box, b) <= .30 for b,_ in poses)
+                                and all(overlap(box,b) <= .30 for b in missing)):
+                            missing.append(box)
+                    if missing:
+                        box = missing[self.analysis_index % len(missing)]
+                        recovered = crop_pose(self.aux[1], frame, box)
+                        if recovered and room_visible(*recovered):
+                            poses.append((box, recovered[1]))
             # Search other people's hands even if a phone is already visible on a desk.
             search = [(b,k) for b,k in poses if not any(
                 confidence >= .55 and hand_distance(k,box) < .24
@@ -555,6 +683,15 @@ class Monitor:
                 zoom = phone.hand_devices(self.aux[0], frame, search[offset:]+search[:offset],
                                           scored=True)
                 self.scan_index += 1
+            if self.webcam:
+                zoom.extend(self._webcam_face_phones(frame, poses))
+            elif self.live and w >= 1280:
+                zoom.extend(self._room_face_phones(frame, poses, limit=1 if w <= 1280 else 3))
+                # A single crop is useful when a pose has no visible wrists.
+                missing = [b for b,k in poses if not (k[9:11,2] >= .4).any()]
+                if missing and not zoom:
+                    index = self.analysis_index % len(missing)
+                    zoom.extend(self._person_box_phones(frame, [missing[index]], limit=1))
         elif self.pose_net is not None:
             inputs = phone.blob(frame)
             try:
@@ -596,11 +733,17 @@ class Monitor:
             # near the face even when the crop classifier sees mostly skin.
             grips = [phone.grip(k,box) for _,k in poses]
             held = any(g is not None and g.held for g in grips)
-            if phone.near_face(box,poses) and not (held and (both or confidence >= .5)):
+            ear_hold = self.live and held and confidence >= .22
+            in_person = self.live and any(
+                person[0] <= box[0]+box[2]/2 <= person[0]+person[2]
+                and person[1] <= box[1]+box[3]/2 <= person[1]+person[3]
+                for person in [b for b,_ in poses] + yolo_people)
+            if phone.near_face(box,poses) and not (held and (both or confidence >= .5 or ear_hold)):
                 # Verify close face and hand crops independently, even at high confidence.
                 uncertain.append(box)
             elif (confidence >= .55 or both or any(overlap(box,b)>.35 for b in nano)
-                  or (confidence >= .35 and any(g is not None for g in grips))):
+                  or (confidence >= .35 and any(g is not None for g in grips))
+                  or ear_hold or (self.webcam and in_person and confidence >= .16)):
                 accepted.append(box)
             else:
                 uncertain.append(box)
@@ -623,14 +766,42 @@ class Monitor:
                         accepted.append(box)
         phones = []
         for box in accepted:
+            if self.webcam and any(phone.mouth_stick(k, box) or
+                                   (phone.near_mouth(k, box) and hand_at_mouth(frame, k))
+                                   for _, k in poses):
+                continue
             if all(overlap(box,other)<.3 for other in phones):
                 phones.append(box)
         if any(b in nano or b in weak for b in phones):
             self.nano_until = self.analysis_index+3
-        self.poses = {tuple(b): k for b,k in poses}
+        pose_map = {tuple(b): k for b,k in poses}
+        self.poses = pose_map
         if self.aux:
-            # Ignore unsupported object boxes such as a chair or face fragment.
-            return [b for b,_ in poses], phones
+            # Pose is the primary person model. Add a pretrained YOLO11n person
+            # when landmarks are hidden, including live CCTV and webcam frames.
+            people = [b for b,_ in poses]
+            for box in ([] if self.live and not self.webcam and w >= 1280 else yolo_people):
+                if any(overlap(box, other) > .30 for other in people):
+                    continue
+                if any(overlap(box, device) > .42 for device in phones):
+                    continue
+                if self.live and not self.webcam:
+                    recovered = crop_pose(self.aux[1], frame, box)
+                    if recovered is None:
+                        continue
+                    mapped, points = recovered
+                    if not (body_visible(mapped, points)
+                            or np.count_nonzero(points[:5, 2] >= .35) >= 2):
+                        continue
+                    pose_map[tuple(box)] = points
+                people.append(box)
+            kept = []
+            merge = .32 if self.live and not self.webcam else .45
+            for box in sorted(people, key=lambda item: -(item[2] * item[3])):
+                if all(overlap(box, other) < merge for other in kept):
+                    kept.append(box)
+            self.poses = {tuple(b): pose_map[tuple(b)] for b in kept if tuple(b) in pose_map}
+            return kept, phones
         if self.pose_net is not None:
             if pose_inference_failed:
                 bodies = []
@@ -656,6 +827,72 @@ class Monitor:
         # Return the combined detections.
         return bodies, phones
 
+    def _webcam_face_phones(self, frame, poses):
+        """Magnify the face so a demo phone at the ear or in front of the camera is visible."""
+        h, w = frame.shape[:2]
+        found = []
+        for box, points in poses:
+            if points[0, 2] < .5:
+                continue
+            span = upper_scale(points)
+            cx, cy = points[0, :2]
+            radius = max(56, round(1.2*span))
+            x1, y1 = max(0, int(cx-radius)), max(0, int(cy-radius))
+            x2, y2 = min(w, int(cx+radius)), min(h, int(cy+1.15*radius))
+            crop = frame[y1:y2, x1:x2]
+            if min(crop.shape[:2]) < 40:
+                continue
+            for local, confidence in phone.infer(self.aux[0], phone.blob(crop)):
+                mapped = [local[0]+x1, local[1]+y1, local[2], local[3]]
+                if phone.face_hold(points, mapped) is not None or phone.grip(points, mapped) is not None:
+                    found.append((mapped, confidence))
+        return found
+
+    def _room_face_phones(self, frame, poses, limit=3):
+        """Magnify an ear when a CCTV wrist is raised to the head."""
+        h, w = frame.shape[:2]
+        found = []
+        ranked = []
+        for box, points in poses:
+            ears = [points[i, :2] for i in (3, 4) if points[i, 2] >= .35]
+            wrists = [points[i, :2] for i in (9, 10) if points[i, 2] >= .40]
+            if not ears or not wrists:
+                continue
+            span = upper_scale(points)
+            distance = min(float(np.linalg.norm(wrist-ear)) for wrist in wrists for ear in ears) / span
+            # A raised forearm puts the wrist below the ear, so allow about one span.
+            if distance <= 1.20:
+                ranked.append((distance, points, span, ears))
+        for _, points, span, ears in sorted(ranked, key=lambda item: item[0])[:limit]:
+            cx, cy = points[0, :2] if points[0, 2] >= .35 else ears[0]
+            radius = max(72, round(1.8*span))
+            x1, y1 = max(0, int(cx-radius)), max(0, int(cy-radius))
+            x2, y2 = min(w, int(cx+radius)), min(h, int(cy+1.3*radius))
+            crop = frame[y1:y2, x1:x2]
+            if min(crop.shape[:2]) < 36:
+                continue
+            for local, confidence in phone.infer(self.aux[0], phone.blob(crop)):
+                mapped = [local[0]+x1, local[1]+y1, local[2], local[3]]
+                if phone.face_hold(points, mapped) is not None or phone.grip(points, mapped) is not None:
+                    found.append((mapped, confidence))
+        return found
+
+    def _person_box_phones(self, frame, people, limit=2):
+        """Look for a phone inside a YOLO person box when pose wrists are missing."""
+        h, w = frame.shape[:2]
+        found = []
+        ranked = sorted(people, key=lambda box: -(box[2] * box[3]))[:limit]
+        for x, y, bw, bh in ranked:
+            pad = max(12, round(.20 * max(bw, bh)))
+            x1, y1 = max(0, x-pad), max(0, y-pad)
+            x2, y2 = min(w, x+bw+pad), min(h, y+bh+pad)
+            crop = frame[y1:y2, x1:x2]
+            if min(crop.shape[:2]) < 36:
+                continue
+            for local, confidence in phone.infer(self.aux[0], phone.blob(crop), min_score=.14):
+                found.append(([local[0]+x1, local[1]+y1, local[2], local[3]], confidence))
+        return found
+
     # Classify events without writing files.
     def analyze(self, frame, now):
         # Prevent old alerts from producing new snapshots.
@@ -668,8 +905,7 @@ class Monitor:
         else:
             # Pose-verified detections use the existing immediate path.
             self.fallback_people.previous = []
-        # Keep a transient proposal available to handling logic without
-        # flashing a label on a person or desk in the live preview.
+        # Show accepted device boxes. Phone use is a separate repeated-grip rule.
         marks = []
         # Update track positions even when no event occurs.
         track_ids = self.person_tracker.update(people, now)
@@ -678,10 +914,8 @@ class Monitor:
         interaction = self.activity.interaction(poses, now)
         phone_owners = self.handling.update(poses, phones, self.workspaces, now)
         matched_tracks = set(phone_owners.values())
-        for j, box in enumerate(phones):
-            if (not self.live or j in phone_owners or
-                    any(now-t <= 2 and overlap(box,b)>.25 for t,b in self.last_devices)):
-                marks.append((box, "phone"))
+        for box in phones:
+            marks.append((box, "phone"))
         self.last_devices = [(now,box) for box in phones]
         # Collect smoking candidates before confirmation.
         candidates = []
@@ -699,8 +933,13 @@ class Monitor:
                     self.activity.gestures.pop(tid, None)
                     self.activity.smoke_votes.pop(tid, None)
                     continue
-                confirmed_motion = self.activity.smoking_motion(tid, points, now)
-                if mouth_state(points) is not True:
+                state = mouth_state(points)
+                if self.webcam and state is not True and hand_at_mouth(frame, points):
+                    state = True
+                confirmed_motion = self.activity.smoking_motion(tid, points, now, state)
+                if self.webcam:
+                    confirmed_motion = confirmed_motion or self.activity.smoking_hold(tid, points, now, state)
+                if state is not True:
                     continue
             # Read the person rectangle.
             a, b, c, d = person
@@ -711,13 +950,21 @@ class Monitor:
                 if self.aux:
                     # Center on the face and hand instead of including the desk.
                     x,y = points[0,:2]
-                    radius = max(24, round(.68*upper_scale(points)))
-                    crop = frame[max(0,int(y-.72*radius)):int(y+1.28*radius),
-                                 max(0,int(x-radius)):int(x+radius)]
+                    span = upper_scale(points)
+                    if self.webcam:
+                        # Close-up laptop framing needs a tight mouth crop.
+                        # The shoulder span is large, so a wide crop drowns the hand.
+                        crop = frame[max(0,int(y-.12*span)):min(frame.shape[0], int(y+.42*span)),
+                                     max(0,int(x-.48*span)):min(frame.shape[1], int(x+.48*span))]
+                    else:
+                        radius = max(24, round(.68*span))
+                        crop = frame[max(0,int(y-.72*radius)):int(y+1.28*radius),
+                                     max(0,int(x-radius)):int(x+radius)]
                     if min(crop.shape[:2]) < 32:
                         continue
                 # Apply the behavior probability threshold.
-                positive = score(self.models["smoking"], self.encoder(crop)) >= .8
+                cutoff = .75 if self.webcam else .8
+                positive = score(self.models["smoking"], self.encoder(crop)) >= cutoff
                 if self.aux:
                     supported = self.activity.smoke_evidence(tid, now, positive)
                     if confirmed_motion and supported:
@@ -760,6 +1007,10 @@ class Monitor:
         if fight:
             # Use one scene cooldown for fighting.
             self.events.append(Event("fighting", "possible fight"))
+        # Close-range hand contact is a review cue, not a finding of misconduct.
+        harassment = bool(self.aux and self.activity.harassment and not fight)
+        if harassment:
+            self.events.append(Event("harassment", "possible harassment"))
         # Preserve the public preview API.
         return marks, fight
 
@@ -809,10 +1060,19 @@ def main():
         parser.error("--recording-start requires a video file")
     # Avoid filesystem changes when saving is disabled.
     writer = None if args.no_snapshots else SnapshotWriter(cooldown=args.cooldown)
+    camera_index = args.source.isdecimal()
     # Allow slower live inference to retain tracks.
-    monitor = Monitor(track_max_age=.6 if file else 1.2)
+    monitor = Monitor(track_max_age=4.5 if camera_index else (.6 if file else 1.2),
+                      confirmation_gap=1.8 if camera_index else .6,
+                      live=camera_index, webcam=camera_index)
     # Convert numeric camera identifiers to integers.
-    cap = cv2.VideoCapture(int(args.source) if args.source.isdecimal() else args.source)
+    if camera_index:
+        # DirectShow avoids MSMF hangs on the built-in laptop camera.
+        cap = cv2.VideoCapture(int(args.source), cv2.CAP_DSHOW if os.name == "nt" else cv2.CAP_ANY)
+        cap.set(cv2.CAP_PROP_FRAME_WIDTH, 640)
+        cap.set(cv2.CAP_PROP_FRAME_HEIGHT, 480)
+    else:
+        cap = cv2.VideoCapture(args.source)
     # Release the device even after errors.
     try:
         # Read the nominal video frame rate.

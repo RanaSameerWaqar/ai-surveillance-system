@@ -19,6 +19,32 @@ from surveillance.live import LiveView
 
 
 class CameraTests(unittest.TestCase):
+    def test_room_frame_sizes(self):
+        main = np.zeros((1296, 2304, 3), np.uint8)
+        analysis = camera.limit_width(main, camera.ROOM_WIDTH)
+        preview = camera.limit_width(main, camera.PREVIEW_WIDTH)
+        self.assertEqual(analysis.shape, (720, 1280, 3))
+        self.assertEqual(preview.shape, (360, 640, 3))
+        self.assertIs(camera.limit_width(preview, camera.ROOM_WIDTH), preview)
+
+    @patch.dict("os.environ")
+    @patch("surveillance.camera.monotonic", side_effect=[1., 1.02, 1.20])
+    @patch("cv2.VideoCapture")
+    def test_sample_drains_without_converting_every_frame(self, factory, clock):
+        stream = factory.return_value
+        stream.retrieve.return_value = True, np.zeros((20,20,3), np.uint8)
+        stop = Event()
+        frames = []
+        def send(code, frame=None):
+            if frame is not None:
+                frames.append(frame)
+                if len(frames) == 2:
+                    stop.set()
+        camera.capture(self.config, stop, send, sample=True)
+        self.assertEqual(stream.grab.call_count, 3)
+        self.assertEqual(stream.retrieve.call_count, 2)
+        stream.release.assert_called_once()
+
     def setUp(self):
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)

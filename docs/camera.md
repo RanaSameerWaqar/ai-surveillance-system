@@ -56,7 +56,7 @@ Close the dashboard server first. Use Ctrl+C in its console. Closing a tab
 leaves the server and detection running.
 
 ~~~powershell
-.\.runtime\Scripts\python.exe check_camera.py
+.\.runtime\Scripts\python.exe -m tools.check_camera
 ~~~
 
 The test checks the configuration, probes the TCP port, opens the stream
@@ -83,14 +83,18 @@ You do not need to start it for CCTV.
 ~~~
 
 Preview and AI workers independently take the latest frame from one connection.
-The preview is limited to 960 pixels wide. AI and evidence use source pixels.
-The reader supports up to 4096 times 2160 pixels. Boxes show the latest
-completed result and may lag fast movement. After 1.6 seconds without a
-recent result they disappear until analysis catches up. The dashboard marks
-an interruption after two seconds without a fresh preview.
+For a CPU-only main-stream setup, select the channel ending in 01. The recorder
+still transmits the original video and the laptop decodes it. The worker
+skips color conversion on unused frames and sends the browser a preview
+up to 640 pixels wide at about 6 fps. It samples frames up to 1280 pixels
+wide for AI and evidence about every 0.65 seconds. Actual detection speed
+depends on CPU load. Analysis uses the newest available frame and skips
+older frames. Room annotations expire after 4.5 seconds.
 
-Use the main stream if a device is too small in the substream. It requires
-more CPU and bandwidth. The installed ONNX Runtime can accelerate the
+For lower network and decoder load, the channel ending in 02 is still
+available. Upscaling this feed cannot recover small details lost at the camera.
+
+The installed ONNX Runtime can accelerate the
 YOLO models on CPU. OpenCV remains the fallback. To enable the optional
 runtime on another computer run the following command in the project folder.
 
@@ -112,7 +116,7 @@ Run the following to install the pinned model files.
 A device box is independent from a phone use alert. The latter requires
 visible hand evidence on the same track. Review each snapshot before acting
 on it. The snapshot writer saves
-annotated JPEGs under avidence in phone_use, smoking and fighting. The
+annotated JPEGs under avidence in phone_use, smoking, fighting and harassment. The
 computer clock supplies live timestamps. No continuous recording is created.
 A reconnect starts a new tracking session and resets cooldowns. The library
 refreshes every five seconds and includes snapshots from all local sources.

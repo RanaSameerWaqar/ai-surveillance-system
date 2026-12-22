@@ -20,7 +20,7 @@ from .paths import ROOT
 
 
 # Automatic event categories.
-CATEGORIES = ("phone_use", "smoking", "fighting")
+CATEGORIES = ("phone_use", "smoking", "fighting", "harassment")
 
 
 # Keep event data stable while saving.

@@ -1,7 +1,7 @@
 # Define repeatable regression checks.
 import unittest
 # Test scoring independently of inference.
-from check_accuracy import matches, metrics
+from surveillance.evaluate import matches, metrics
 
 
 # Exercise evaluation edge cases.

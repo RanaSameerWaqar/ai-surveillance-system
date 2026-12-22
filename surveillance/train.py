@@ -134,7 +134,7 @@ def fit(x, y, task, names, archive_path):
 
 
 # Collect labeled examples for a task.
-def train(task, limit, archive_path=None):
+def train(task, limit, archive_path=None, extra_negatives=None):
     # Reuse a single feature network.
     encoder = Encoder()
     # Recognize known class directory names.
@@ -192,6 +192,18 @@ def train(task, limit, archive_path=None):
                 if len(y) % 100 == 0:
                     # Report feature extraction progress.
                     print(len(y), "processed", flush=True)
+        # Office negatives from the authorized main stream reduce room false alarms.
+        if task == "smoking" and extra_negatives:
+            folder = Path(extra_negatives)
+            extras = sorted(p for p in folder.glob("*") if p.suffix.lower() in {".jpg", ".jpeg", ".png"})
+            print("smoking extra negatives", len(extras), flush=True)
+            for path in extras[:limit]:
+                frame = cv2.imread(str(path))
+                if frame is None:
+                    continue
+                files.append(path.name)
+                x.append(encoder(frame))
+                y.append(0)
     # Require training and test examples for both labels.
     if min(y.count(0), y.count(1)) < 5:
         # Suggest checking folder structure and codecs.
@@ -205,12 +217,20 @@ if __name__ == "__main__":
     # Set up the training command.
     parser = argparse.ArgumentParser()
     # Restrict task names to supported classifiers.
-    parser.add_argument("task", choices=["smoking", "fight"])
+    parser.add_argument("task", choices=["smoking", "fight", "phone"])
     # Allow small development runs.
     parser.add_argument("--limit", type=int, help="maximum samples per class")
     # Support custom archive paths.
     parser.add_argument("--archive")
+    # Add unlabeled room crops as smoking negatives.
+    parser.add_argument("--extra-negatives", type=Path)
+    # Evaluate the phone verifier without fitting.
+    parser.add_argument("--check", action="store_true")
     # Parse the requested training configuration.
     args = parser.parse_args()
-    # Start feature extraction and fitting.
-    train(args.task, args.limit, args.archive)
+    if args.task == "phone":
+        from .train_phone import train as train_phone
+        train_phone(args.check)
+    else:
+        # Start feature extraction and fitting.
+        train(args.task, args.limit, args.archive, args.extra_negatives)

@@ -11,6 +11,25 @@ from .monitor import Monitor, draw_marks
 from .paths import ROOT
 from .snapshots import Event, SnapshotWriter
 
+ANALYSIS_WIDTH = camera.ROOM_WIDTH
+
+
+def analysis_view(frame):
+    """Upscale a low-res CCTV frame so tiled pose checks can see distant desks."""
+    height, width = frame.shape[:2]
+    if width >= ANALYSIS_WIDTH:
+        return frame, 1.0
+    scale = ANALYSIS_WIDTH / width
+    resized = cv2.resize(frame, (ANALYSIS_WIDTH, max(1, round(height * scale))),
+                         interpolation=cv2.INTER_LINEAR)
+    return resized, scale
+
+
+def restore_box(box, scale):
+    if scale == 1:
+        return tuple(box)
+    return tuple(round(v / scale) for v in box)
+
 
 class LiveView:
     def __init__(self, webcam=None):
@@ -46,7 +65,9 @@ class LiveView:
         # Leave CPU time for the decoder and browser on dual core machines.
         cv2.setNumThreads(min(2, cv2.getNumThreads()))
         tasks = [self.preview, self.analyze, self.receive]
-        if heads.MODEL.is_file():
+        # Close-up laptop frames already fill the pose model. The room head
+        # scanner adds false person boxes on glass and background clutter.
+        if self.webcam is None and heads.MODEL.is_file():
             tasks.append(self.scan_heads)
         self.threads = [Thread(target=task, daemon=True) for task in tasks]
         for thread in self.threads:
@@ -116,8 +137,9 @@ class LiveView:
                     if not code and not startup_saved and now >= retry_at:
                         retry_at = now + 5
                         try:
-                            startup_saved = bool(SnapshotWriter(self.root).save(
-                                frame, [Event("startup", "Camera startup")], now, stamp, "Live"))
+                            saved = SnapshotWriter(self.root).save(
+                                frame, [Event("startup", "Camera startup")], now, stamp, "Live")
+                            startup_saved = bool(saved) and all(path.is_file() for path in saved)
                         except OSError:
                             startup_saved = False
                         print("Startup snapshot saved" if startup_saved else
@@ -142,6 +164,13 @@ class LiveView:
             if session != generation:
                 detector.previous.clear()
                 session = generation
+            # Substream frames are too small for reliable head proposals and
+            # the extra scan costs CPU that the low-res path is meant to save.
+            if frame.shape[1] < ANALYSIS_WIDTH:
+                with self.changed:
+                    self.changed.wait_for(lambda: self.closed or self.generation != generation,
+                                          timeout=1.8)
+                continue
             boxes = detector.scan(frame, side)
             with self.changed:
                 if self.closed:
@@ -174,10 +203,12 @@ class LiveView:
                         if not any(heads.same_head(box,b) for b in unique):
                             unique.append(box)
             shape = source_shape
-            scale = min(1., 960/shape[1])
-            if frame.shape[1] > 960:
-                frame = cv2.resize(frame, None, fx=scale, fy=scale, interpolation=cv2.INTER_LINEAR)
-            if overlay is not None and 0 <= now-overlay[0] <= 2.5 and shape == overlay[1]:
+            if self.webcam is None:
+                frame = camera.limit_width(frame, camera.PREVIEW_WIDTH)
+            scale = frame.shape[1] / shape[1]
+            # Analyze can finish a newer frame before preview draws the current
+            # one. Keep those boxes instead of flashing "Waiting for AI".
+            if overlay is not None and abs(now-overlay[0]) <= (8.0 if self.webcam is not None else 4.5) and shape == overlay[1]:
                 _, _, marks, fight, labels, events, writer = overlay
                 people = [b for b,label in marks if label!="phone"]
                 if scale < 1:
@@ -191,6 +222,8 @@ class LiveView:
                 draw_marks(frame, marks, writer, events, now)
                 if fight:
                     cv2.putText(frame, "Possible fight", (12, 32), 0, .8, (0,0,255), 2)
+                elif any(event.category == "harassment" for event in events):
+                    cv2.putText(frame, "Possible harassment", (12, 32), 0, .8, (0,140,255), 2)
             else:
                 status = "Live video. Waiting for AI"
                 if scale == 1 and unique:
@@ -205,7 +238,8 @@ class LiveView:
                 with self.changed:
                     if generation == self.generation and not self.closed:
                         self.preview_time = now
-                        self.metrics.update(visible_people=len(people)+len(partial),
+                        self.metrics.update(preview_width=frame.shape[1], preview_height=frame.shape[0],
+                                            visible_people=len(people)+len(partial),
                                             partial_people=len(partial))
                         self.publish(status, labels, jpeg.tobytes())
 
@@ -213,7 +247,10 @@ class LiveView:
         session = last = None
         try:
             # Warm up while the recorder connects so early alerts can be processed.
-            monitor = Monitor(track_max_age=2.5, confirmation_gap=1.8, live=True)
+            webcam = self.webcam is not None
+            options = dict(track_max_age=4.5 if webcam else 4.0, confirmation_gap=1.8 if webcam else 3.0,
+                           live=True, webcam=webcam)
+            monitor = Monitor(**options)
             while True:
                 with self.changed:
                     self.changed.wait_for(lambda: self.closed or
@@ -224,7 +261,7 @@ class LiveView:
                     generation, frame, now, stamp = last
                 if session != generation:
                     if session is not None:
-                        monitor = Monitor(track_max_age=2.5, confirmation_gap=1.8, live=True)
+                        monitor = Monitor(**options)
                     writer = SnapshotWriter(self.root)
                     session = generation
                     # Load models once, then skip frames from startup.
@@ -232,10 +269,20 @@ class LiveView:
                         if self.pending is not last:
                             continue
                 started = monotonic()
-                marks, fight = monitor.analyze(frame, now)
+                view, scale = analysis_view(frame) if self.webcam is None else (frame, 1.0)
+                marks, fight = monitor.analyze(view, now)
+                if scale != 1:
+                    marks = [(restore_box(box, scale), label) for box, label in marks]
+                    monitor.events = [
+                        replace(event,
+                                person=restore_box(event.person, scale) if event.person else None,
+                                phones=tuple(restore_box(box, scale) for box in event.phones))
+                        for event in monitor.events]
                 labels = sorted({label for _,label in marks if label not in ("person","phone")})
                 if fight:
                     labels.append("Possible fight")
+                if any(event.category == "harassment" for event in monitor.events):
+                    labels.append("Possible harassment")
                 if generation != self.generation or self.closed:
                     continue
                 eligible = {(e.category, e.track) for e in monitor.events
@@ -246,8 +293,9 @@ class LiveView:
                 with self.changed:
                     if generation != self.generation or self.closed:
                         continue
-                    self.metrics.update(people=len(monitor.poses),
+                    self.metrics.update(people=sum(label != "phone" for _, label in marks),
                                         source_width=frame.shape[1], source_height=frame.shape[0],
+                                        analysis_width=view.shape[1], analysis_height=view.shape[0],
                                         phones=sum(label=="phone" for _,label in marks),
                                         wrists=sum(int((k[9:11,2]>=.4).sum()) for k in monitor.poses.values()),
                                         candidates=monitor.candidate_count,

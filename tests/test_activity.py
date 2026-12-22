@@ -1,7 +1,7 @@
 import unittest
 from unittest.mock import patch
 import numpy as np
-from surveillance.activity import Activity, body_visible
+from surveillance.activity import Activity, body_visible, hand_at_mouth, room_visible
 from surveillance.phone import hand_devices
 
 
@@ -46,6 +46,16 @@ class ActivityTest(unittest.TestCase):
         p = pose()
         p[11:17,2] = .05
         self.assertTrue(body_visible([0,0,100,200],p))
+
+    def test_overhead_room_pose_accepts_tilted_desk_shoulders(self):
+        p = pose()
+        p[6,1] = 100
+        p[11:13,:2] = [(48, 210), (92, 214)]
+        self.assertFalse(body_visible([0,0,100,200], p))
+        self.assertTrue(room_visible([0,0,100,200], p))
+        p[6,:2] = (90, 160)
+        p[5:7,2] = .05
+        self.assertFalse(room_visible([0,0,100,200], p))
 
     def test_face_and_shoulders_with_impossible_arm_geometry(self):
         p = pose()
@@ -95,6 +105,31 @@ class ActivityTest(unittest.TestCase):
             self.assertFalse(activity.smoking_motion(1,pose(),t))
             self.assertEqual(activity.smoking_motion(1,p,t+1),t==10)
 
+    def test_cropped_wrists_count_as_away_before_a_raise(self):
+        activity = Activity(1.8)
+        hidden = pose()
+        hidden[9:11, 2] = 0
+        raised = pose()
+        raised[9, :2] = (70, 40)
+        self.assertFalse(activity.smoking_motion(1, hidden, 0))
+        self.assertFalse(activity.smoking_motion(1, raised, .7))
+        self.assertFalse(activity.smoking_motion(1, hidden, 1.6))
+        self.assertTrue(activity.smoking_motion(1, raised, 2.4))
+        hold = Activity(1.8)
+        self.assertFalse(hold.smoking_hold(2, raised, 0))
+        self.assertTrue(hold.smoking_hold(2, raised, 1.3))
+
+    def test_webcam_skin_hand_at_mouth(self):
+        frame = np.zeros((200, 220, 3), np.uint8)
+        points = pose()
+        points[0,:2] = (110, 70)
+        points[5:7,:2] = [(80, 120), (140, 120)]
+        self.assertFalse(hand_at_mouth(frame, points))
+        # Skin-colored hand beside the mouth.
+        frame[70:125, 70:98] = (90, 140, 190)
+        frame[70:125, 122:150] = (90, 140, 190)
+        self.assertTrue(hand_at_mouth(frame, points))
+
     def test_handshake_and_motion_baseline(self):
         activity = Activity(1.2)
         for t in range(20):
@@ -108,6 +143,19 @@ class ActivityTest(unittest.TestCase):
             a[:11,1] += 12*(t==20)
             b[:11,1] += 12*(t==20)
             self.assertEqual(activity.interaction({1:a,2:b},t), t==21)
+
+    def test_close_contact_needs_repeated_motion(self):
+        activity = Activity(1.2)
+        seated = Activity(1.2)
+        for t in range(4):
+            a, b = pose(), pose(108)
+            self.assertFalse(seated.interaction({1: a, 2: b}, t))
+            self.assertFalse(seated.harassment)
+            a[9,:2] = (108, 30)
+            a[:11,1] += 10 * t
+            b[:11,1] += 10 * t
+            activity.interaction({1: a, 2: b}, t)
+            self.assertEqual(activity.harassment, t == 3)
 
     @patch("surveillance.phone.infer",return_value=[([130,80,60,80],.8)])
     def test_phone_zoom_remaps_coordinates(self, _):
@@ -128,6 +176,9 @@ class PhoneUseTests(unittest.TestCase):
         return [self.handling.update(poses,boxes,computers,t) for t in (0,.25,.5,.75)]
 
     def test_computer_and_device_on_desk(self):
+        from surveillance.phone import on_computer
+        self.assertTrue(on_computer(self.box, [(45,40,70,80)]))
+        self.assertFalse(on_computer(self.box, [(60,48,18,16)]))
         self.assertFalse(any(self.check({1:self.points},[self.box],[(45,40,70,80)])))
         self.assertFalse(any(self.check({1:pose()},[self.box])))
         typing = pose()
@@ -142,6 +193,32 @@ class PhoneUseTests(unittest.TestCase):
         self.assertFalse(any(self.check({1:self.points,2:self.points},[self.box])))
         self.points[9:11,2] = 0
         self.assertFalse(any(self.check({1:self.points},[self.box])))
+
+    def test_webcam_face_phone_without_visible_wrists(self):
+        from surveillance.phone import Handling, face_hold
+        points = pose()
+        points[9:11, 2] = 0
+        box = [62, 18, 16, 28]
+        self.assertIsNotNone(face_hold(points, box))
+        from surveillance.phone import mouth_stick
+        self.assertTrue(mouth_stick(points, [48, 36, 44, 8]))
+        self.assertFalse(mouth_stick(points, box))
+        from surveillance.phone import near_mouth
+        self.assertTrue(near_mouth(points, [58, 28, 24, 20]))
+        self.assertFalse(near_mouth(points, [20, 8, 12, 16]))
+        ears = pose()
+        ears[3, :2] = (90, 28)
+        ears[4, :2] = (50, 28)
+        ears[9:11, 2] = 0
+        self.assertFalse(near_mouth(ears, [38, 18, 16, 28]))
+        self.assertTrue(near_mouth(ears, [58, 28, 24, 20]))
+        self.assertFalse(mouth_stick(ears, [36, 24, 28, 8]))
+        handling = Handling(2.5, window=5, webcam=True)
+        owners = {}
+        for t in (0, .7, 1.4):
+            owners = handling.update({3: points}, [box], [], t)
+        self.assertEqual(owners, {0: 3})
+        self.assertEqual(Handling(2.5, window=5).update({3: points}, [box], [], 2.1), {})
 
     def test_missed_frame_and_high_frame_rate(self):
         for i in range(12):

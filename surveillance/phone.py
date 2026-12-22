@@ -73,7 +73,22 @@ def blob(frame):
 
 
 # Decode one auxiliary inference pass.
-def infer(net, inputs, pose=False, workspaces=None, drinks=None):
+def _boxes(rows, column, geometry, cutoff):
+    """Map YOLO rows to source rectangles and drop near-empty boxes."""
+    x, y, scale, w, h = geometry
+    if not len(rows):
+        return []
+    center = (rows[:, :2] - [x, y]) / scale
+    half = rows[:, 2:4] / (2 * scale)
+    lo = np.clip(center - half, 0, [w, h]).astype(int)
+    hi = np.clip(center + half, 0, [w, h]).astype(int)
+    boxes = np.column_stack((lo, hi - lo)).tolist()
+    keep = cv2.dnn.NMSBoxes(boxes, rows[:, column].tolist(), cutoff, .45)
+    return [boxes[i] for i in np.asarray(keep, dtype=int).ravel() if min(boxes[i][2:]) >= 4]
+
+
+def infer(net, inputs, pose=False, workspaces=None, drinks=None, people=None,
+          person_cutoff=.35, min_score=None):
     # Unpack source geometry.
     tensor, (x,y,scale,w,h) = inputs
     # Reuse the preprocessed tensor.
@@ -82,13 +97,23 @@ def infer(net, inputs, pose=False, workspaces=None, drinks=None):
     rows = net.forward()[0].T
     # Select pose confidence or COCO phone confidence.
     column, cutoff = (4,.40) if pose else (71,.18)
+    if min_score is not None:
+        cutoff = min_score
+    if not pose and people is not None:
+        # COCO person is class 0. Keep it only when it outscores the other classes.
+        person_rows = rows[(rows[:, 4] >= person_cutoff) & (rows[:, 4] >= rows[:, 5:].max(axis=1))]
+        people.extend(_boxes(person_rows, 4, (x, y, scale, w, h), person_cutoff))
     if not pose:
         # Read laptop, mouse and keyboard boxes from the same COCO pass.
         if workspaces is not None:
             workspace_scores = rows[:, [67, 68, 70]].max(axis=1)
-            for index in np.flatnonzero((workspace_scores >= .35) & (workspace_scores >= rows[:,71])):
+            for index in np.flatnonzero((workspace_scores >= .35) & (workspace_scores >= rows[:,71] + .08)):
                 cx, cy, bw, bh = rows[index, :4]
-                workspaces.append(((cx-x-bw/2)/scale, (cy-y-bh/2)/scale, bw/scale, bh/scale))
+                mapped = ((cx-x-bw/2)/scale, (cy-y-bh/2)/scale, bw/scale, bh/scale)
+                # Phone-sized keyboard or mouse hits would otherwise hide a real device.
+                if min(mapped[2:]) < 16:
+                    continue
+                workspaces.append(mapped)
         # COCO bottle, wine glass and cup, after four geometry channels.
         if drinks is not None:
             for index in np.flatnonzero(rows[:,43:46].max(axis=1) >= .38):
@@ -192,7 +217,9 @@ def hand_devices(net, frame, poses, *, scored=False):
 def on_computer(box, workspaces):
     """Suppress small proposals inside a detected laptop, keyboard or mouse."""
     x, y, w, h = box
-    return any(a <= x+w/2 <= a+c and b <= y+h/2 <= b+d
+    area = max(1, w * h)
+    return any(min(c, d) >= 28 and c * d > 2.2 * area
+               and a <= x+w/2 <= a+c and b <= y+h/2 <= b+d
                for a,b,c,d in workspaces)
 
 
@@ -221,7 +248,7 @@ def grip(points, box):
     x,y,w,h = box
     center = np.array([x+w/2, y+h/2])
     span = upper_scale(points)
-    if not .09*span <= max(w,h) <= .78*span or max(w,h) > 3.8*min(w,h):
+    if not .09*span <= max(w,h) <= 1.35*span or max(w,h) > 3.8*min(w,h):
         return None
     wrists = []
     for i in (9,10):
@@ -256,11 +283,99 @@ def grip(points, box):
     return Grip(distance, i, center, points[i,:2].copy(), span, bool(held))
 
 
+def _mouth_point(points):
+    return points[0, :2] * .75 + points[5:7, :2].mean(0) * .25
+
+
+def _beside_ear(points, box):
+    """A phone at the ear sits closer to an ear landmark than to the lips."""
+    ears = [points[i, :2] for i in (3, 4) if points[i, 2] >= .35]
+    if not ears:
+        return False
+    x, y, w, h = box
+    center = np.array([x+w/2, y+h/2])
+    span = upper_scale(points)
+    mouth = _mouth_point(points)
+    mouth_dist = float(np.linalg.norm(center-mouth))
+    ear_dist = min(float(np.linalg.norm(center-ear)) for ear in ears)
+    return ear_dist + .04*span < mouth_dist
+
+
+def near_mouth(points, box):
+    """True when a box sits on the lips rather than beside the ear."""
+    if points.shape != (17, 3) or points[0, 2] < .45:
+        return False
+    x, y, w, h = box
+    span = upper_scale(points)
+    mouth = _mouth_point(points)
+    center = (x+w/2, y+h/2)
+    if not (abs(center[1]-mouth[1]) < .30*span and abs(center[0]-mouth[0]) < .42*span):
+        return False
+    return not _beside_ear(points, box)
+
+
+def mouth_stick(points, box):
+    """A thin bar across the lips is a pen or cigarette, not a phone."""
+    if points.shape != (17, 3) or points[0, 2] < .45:
+        return False
+    x, y, w, h = box
+    span = upper_scale(points)
+    if h <= 0 or w < 2.15*h or h > .20*span:
+        return False
+    mouth = _mouth_point(points)
+    center = (x+w/2, y+h/2)
+    if not (abs(center[1]-mouth[1]) < .28*span and abs(center[0]-mouth[0]) < .55*span):
+        return False
+    return not _beside_ear(points, box)
+
+
+def face_hold(points, box):
+    """Treat a close-up phone at the ear or in front of the face as held."""
+    if points.shape != (17, 3) or points[0, 2] < .45:
+        return None
+    x, y, w, h = box
+    center = np.array([x+w/2, y+h/2])
+    span = upper_scale(points)
+    if not .08*span <= max(w, h) <= 1.45*span or max(w, h) > 4.2*min(w, h):
+        return None
+    anchors = [points[0, :2]]
+    anchors.extend(points[i, :2] for i in (3, 4) if points[i, 2] >= .35)
+    distance = min(float(np.linalg.norm(center-anchor)) for anchor in anchors) / span
+    if distance > .62:
+        return None
+    return Grip(distance, 9 if points[9, 2] >= points[10, 2] else 10,
+                center, center.copy(), span, True)
+
+
+def torso_hold(points, box):
+    """Overhead CCTV often hides wrists. Treat a phone inside the torso as held."""
+    if points.shape != (17, 3):
+        return None
+    visible = points[points[:, 2] >= .35, :2]
+    if len(visible) < 3:
+        return None
+    x, y, w, h = box
+    center = np.array([x+w/2, y+h/2])
+    span = upper_scale(points)
+    if not .10*span <= max(w, h) <= 1.45*span or max(w, h) > 5.2*min(w, h):
+        return None
+    lo = visible.min(0) - [.18*span, .10*span]
+    hi = visible.max(0) + [.18*span, .35*span]
+    if not (lo[0] <= center[0] <= hi[0] and lo[1] <= center[1] <= hi[1]):
+        return None
+    if points[0, 2] >= .35 and center[1] < points[0, 1] - .08*span:
+        return None
+    side = 9 if points[9, 2] >= points[10, 2] else 10
+    hand = points[side, :2] if points[side, 2] >= .30 else center
+    return Grip(float(np.linalg.norm(center-hand))/span, side, center, hand.copy(), span, True)
+
+
 class Handling:
     """Confirm repeated hand and device observations for the same person."""
-    def __init__(self, gap, window=4):
+    def __init__(self, gap, window=4, webcam=False):
         self.window = window
         self.gap = gap
+        self.webcam = webcam
         self.history = {}
 
     def update(self, poses, boxes, workspaces, now):
@@ -271,6 +386,10 @@ class Handling:
             matches = []
             for tid, points in poses.items():
                 result = grip(points, box)
+                if result is None and self.webcam:
+                    result = face_hold(points, box)
+                if result is None and self.webcam:
+                    result = torso_hold(points, box)
                 if result is not None:
                     matches.append((tid, result))
             matches.sort(key=lambda match: match[1].distance)

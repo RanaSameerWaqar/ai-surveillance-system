@@ -4,7 +4,7 @@ import numpy as np
 
 from surveillance.activity import Activity, mouth_state
 from surveillance.phone import Handling, grip
-from surveillance.monitor import Monitor, room_poses
+from surveillance.monitor import Monitor, room_devices, room_poses, unique_poses
 from tests.test_activity import pose
 
 
@@ -39,12 +39,28 @@ class RoomTests(unittest.TestCase):
 
     @patch("surveillance.phone.infer")
     def test_tiled_detection_coordinates(self,infer):
-        infer.return_value = [([10,0,120,160],pose())]
+        infer.side_effect = [ [([10,20,120,160],pose())], [] ]
         frame = np.zeros((1000,2000,3),np.uint8)
-        found = room_poses(None,frame,[],4)
-        self.assertEqual(found[0][0],[850,80,120,160])
-        np.testing.assert_allclose(found[0][1][0,:2],[910,110])
-        self.assertEqual(len(room_poses(None,frame,found,4)),1)
+        found = room_poses(None,frame,[],0)
+        self.assertEqual(found[0][0],[10,20,120,160])
+        np.testing.assert_allclose(found[0][1][0,:2],[70,30])
+        infer.side_effect = [ [], [] ]
+        self.assertEqual(len(room_poses(None,frame,found,0)),1)
+
+    @patch("surveillance.monitor.phone.infer", return_value=[])
+    def test_analysis_width_still_searches_device_tiles(self, infer):
+        frame = np.zeros((720, 1280, 3), np.uint8)
+        self.assertEqual(room_devices(None, frame, 0), [])
+        self.assertEqual(infer.call_count, 2)
+        infer.reset_mock()
+        self.assertEqual(room_devices(None, np.zeros((360, 640, 3), np.uint8), 0), [])
+        infer.assert_not_called()
+
+    def test_duplicate_person_boxes_keep_the_larger_pose(self):
+        points = pose()
+        kept = unique_poses([([10,10,80,140], points), ([18,16,78,136], points)])
+        self.assertEqual(len(kept), 1)
+        self.assertEqual(kept[0][0], [10,10,80,140])
 
     def test_smoking_approaches_with_short_gaps(self):
         a = Activity(1.8)

@@ -180,7 +180,7 @@ class SnapshotTests(unittest.TestCase):
                     app.analyze(self.frame, i*.6+t)
                 self.assertEqual([e.category for e in app.events], ["phone_use"])
                 self.assertEqual(len(self.save(i*.6+t, *app.events)), 1-i)
-        self.assertEqual(CATEGORIES, ("phone_use", "smoking", "fighting"))
+        self.assertEqual(CATEGORIES, ("phone_use", "smoking", "fighting", "harassment"))
 
     @patch("surveillance.monitor.cv2.dnn.readNet")
     def test_slow_recorder_confirmation_and_gap_reset(self, _):

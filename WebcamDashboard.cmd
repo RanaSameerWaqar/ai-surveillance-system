@@ -5,7 +5,7 @@ rem Run independently of the SAP Room recorder and its credentials.
 if not exist ".runtime\Scripts\python.exe" (
     python -m venv .runtime || goto failed
 )
-set "PY=.runtime\Scripts\python.exe"
+set "PY=%~dp0.runtime\Scripts\python.exe"
 "%PY%" -c "import cv2,numpy" 2>nul
 if errorlevel 1 (
     "%PY%" -m pip install -r requirements.txt || goto failed

@@ -6,81 +6,81 @@
 <style>
 @font-face{font-family:Roboto;src:url(/Roboto.woff2);font-weight:100 900}
 *{box-sizing:border-box}
-body{margin:0;background:#f3f6fa;color:#172940;font:15px Roboto,Arial,sans-serif}
-main,header div{width:min(1240px,92%);margin:auto}
-header{background:#10243b;color:white}
-header div,.row,nav,footer{display:flex;align-items:center;gap:14px;flex-wrap:wrap}
-header div{height:72px;font-size:19px;font-weight:650}
-#status{margin-left:auto;color:#8ee8d6;font-size:14px;font-weight:450}
-main{padding:40px 0}
+:root{--bg:#14171a;--panel:#1c2024;--line:#343a40;--text:#e7e9eb;--muted:#9aa1a8;--mark:#c5c9cd}
+body{margin:0;background:var(--bg);color:var(--text);font:14px/1.45 Roboto,"Segoe UI",Arial,sans-serif}
+main,header div{width:min(1180px,96%);margin:auto}
+header{background:#101214;border-bottom:1px solid var(--line);position:sticky;top:0;z-index:2}
+header div,.row,nav,footer,.stats{display:flex;align-items:center;gap:12px;flex-wrap:wrap}
+header div{height:48px;font-size:14px;font-weight:600}
+#status{margin-left:auto;color:var(--muted);font-size:13px;font-weight:400}
+main{padding:18px 0 32px}
 h1,h2,p{margin:0}
-h1{font-size:clamp(28px,4vw,38px);letter-spacing:-1px}
-p,small{color:#586c83;line-height:1.6}
-p{margin-top:6px}
-button,input,select,a{font:inherit;color:inherit;background:white;border:1px solid #ccd6e0;padding:10px 14px;border-radius:8px;min-width:0}
-button,a,select{cursor:pointer;font-weight:500;text-decoration:none}
-button:hover,a:hover,select:hover{border-color:#13867d}
-:focus-visible{outline:3px solid #339ef2}
-nav{display:grid;grid-template-columns:repeat(5,1fr);margin:28px 0}
-nav button{padding:20px;text-align:left;border-radius:14px;border-color:#dce4ec}
-nav button[aria-pressed=true],a{color:white;background:#143553;border-color:#143553}
-strong{display:block;font-size:33px;margin:12px 0}
-meterbar{display:block;height:5px;border-radius:4px;background:#899cb533;overflow:hidden}
-i{display:block;height:100%;background:var(--tone);border-radius:4px}
-section{background:white;border:1px solid #dce4ec;border-radius:16px;box-shadow:0 5px 20px #19395a05;padding:24px}
-h2{font-size:21px;letter-spacing:-.4px}
+h1{font-size:20px;font-weight:600}
+p,small{color:var(--muted)}
+p{margin-top:4px}
+button,input,select,a{font:inherit;color:inherit;background:#22272b;border:1px solid var(--line);padding:7px 10px;border-radius:2px;min-width:0}
+button,a,select{cursor:pointer;text-decoration:none}
+button:hover,a:hover,select:hover{border-color:#6b737b}
+:focus-visible{outline:2px solid #8d96a0;outline-offset:1px}
+nav{margin:14px 0;gap:6px}
+nav button{background:transparent;border-color:transparent;padding:6px 8px}
+nav button[aria-pressed=true]{background:#262c31;border-color:var(--line);color:var(--text)}
+nav button b{margin-left:6px;color:var(--muted);font-weight:500}
+section{background:var(--panel);border:1px solid var(--line);border-radius:2px;padding:14px}
+h2{font-size:15px;font-weight:600}
 .row{justify-content:space-between}
-#count{font-size:14px;color:#566b82}
-form{display:flex;gap:12px;margin:22px 0;flex-wrap:wrap}
-input[type=search]{flex:1 1 230px}
-#grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(310px,100%),1fr));gap:18px}
-.card{padding:0;overflow:hidden;text-align:left;border-radius:12px}
-.card img{display:block;width:100%;aspect-ratio:16/10;object-fit:contain;background:#101f31;color:white}
-.card div{padding:16px}
-.card small{display:block;margin-top:6px}
-#empty{text-align:center;border-top:1px solid #e4eaf1;padding:58px 0}
-#empty svg{margin-bottom:16px}
-footer{justify-content:center;margin-top:22px}
-dialog{width:min(1050px,96%);border:none;border-radius:14px;padding:20px;color:inherit}
-dialog::backdrop{background:#071526cf}
-#full{width:100%;max-height:62vh;object-fit:contain;background:#101f31;margin:16px 0;color:white}
+#count{font-size:13px;color:var(--muted)}
+form{display:flex;gap:8px;margin:12px 0;flex-wrap:wrap}
+input[type=search]{flex:1 1 220px}
+#grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(240px,100%),1fr));gap:10px}
+.card{padding:0;overflow:hidden;text-align:left;background:#171b1e}
+.card img{display:block;width:100%;aspect-ratio:16/10;object-fit:contain;background:#0e1012}
+.card div{padding:8px 10px}
+.card small{display:block;margin-top:2px}
+#empty{border-top:1px solid var(--line);padding:28px 0}
+footer{justify-content:flex-end;margin-top:12px}
+dialog{width:min(980px,96%);border:1px solid var(--line);border-radius:2px;padding:14px;color:inherit;background:var(--panel)}
+dialog::backdrop{background:#000000b3}
+#full{width:100%;max-height:68vh;object-fit:contain;background:#0e1012;margin:12px 0}
 #details{overflow-wrap:anywhere}
 [hidden]{display:none}
 @media(max-width:760px){
-nav{grid-template-columns:1fr 1fr;gap:8px}
-
-nav button{padding:13px}
-strong{font-size:24px;margin:6px 0}
-section{padding:15px}
-main{padding:24px 0}
-header div{font-size:16px;gap:8px}
-#status{font-size:12px}
+section{padding:12px}
+main{padding:14px 0}
+header div{height:44px}
 }
-#camera{margin-top:22px}
-#cameraStatus{font-weight:500;color:#126961}
-#preview{display:block;width:100%;max-height:55vh;object-fit:contain;background:#10243b;border-radius:8px;margin-top:16px}
+#camera{margin-top:14px}
+#cameraStatus{color:var(--mark)}
+#preview{display:block;width:100%;max-height:62vh;object-fit:contain;background:#0e1012;margin-top:10px;border:1px solid var(--line)}
 #preview[hidden]{display:none}
-#alerts{font-weight:500}
-#removeAll{color:#ae2434;border-color:#edbac0}
-#removeAll:hover{background:#fff2f3}
-#removeAll:disabled{opacity:.5;cursor:default}
-#confirmDelete{max-width:440px;padding:26px}
-#confirmDelete .row{margin-top:24px;justify-content:flex-end}
-#deleteNow{color:white;background:#b42332;border-color:#b42332}
+#alerts{margin-top:8px;color:var(--mark)}
+.stats{margin-top:10px;gap:0;border:1px solid var(--line)}
+.stat{flex:1 1 110px;padding:8px 10px;border-right:1px solid var(--line)}
+.stat:last-child{border-right:0}
+.stat small{display:block;color:var(--muted);font-size:12px}
+.stat b{display:block;margin-top:2px;font-size:16px;font-weight:600}
+#removeAll{color:#e7c7c4;border-color:#6d3b38;background:#2a1c1b}
+#removeAll:disabled{opacity:.45;cursor:default}
+#confirmDelete{max-width:420px}
+#confirmDelete .row{margin-top:16px;justify-content:flex-end}
+#deleteNow{color:#fff;background:#8d2f2f;border-color:#8d2f2f}
 #deleteStatus:empty{display:none}
+.note{margin-top:12px}
 </style>
-<header><div>
-<svg width="34" height="34" viewBox="0 0 34 34" fill="none" stroke="#65dfcc" stroke-width="3" aria-hidden="true">
-<path d="M3 13V7Q3 3 7 3H13M21 3H27Q31 3 31 7V13M31 21V27Q31 31 27 31H21M13 31H7Q3 31 3 27V21"/>
-<circle cx="17" cy="17" r="7"/></svg>
-Surveillance <span id="status" role="status">Connecting</span></div></header>
+<header><div>Review console <span id="status" role="status">Connecting</span></div></header>
 <main>
-<h1>Evidence dashboard</h1>
-<p>Review saved snapshots from camera and video sessions.</p>
+<h1>Live review</h1>
+<p>People, phone use, smoking, fighting, and close-contact cues. Check each image before treating it as an event.</p>
 <section id="camera" hidden>
 <div class="row"><h2 id="cameraName">Camera</h2><span id="cameraStatus" role="status"></span></div>
 <img id="preview" alt="Live camera with AI detections" hidden>
 <p id="alerts"></p>
+<div class="stats" id="stats" hidden>
+<div class="stat"><small>People</small><b id="statPeople">-</b></div>
+<div class="stat"><small>Phones</small><b id="statPhones">-</b></div>
+<div class="stat"><small>Stream</small><b id="statStream">-</b></div>
+<div class="stat"><small>Inference</small><b id="statInfer">-</b></div>
+</div>
 </section>
 <nav aria-label="Filter by category"></nav>
 <section>
@@ -94,16 +94,10 @@ Surveillance <span id="status" role="status">Connecting</span></div></header>
 </form>
 <div id="grid"></div>
 <div id="empty" hidden>
-<svg width="132" height="96" viewBox="0 0 132 96" fill="none" aria-hidden="true">
-<circle cx="66" cy="48" r="48" fill="#eff6fa"/>
-<rect x="22" y="22" width="78" height="54" rx="6" fill="#c1d8e7" transform="rotate(-10 22 22)"/>
-<rect x="31" y="23" width="78" height="55" rx="6" fill="white" stroke="#264a69" stroke-width="2"/>
-<path d="M38 70L59 46L74 61L85 51L102 70Z" fill="#60c9ba"/>
-<circle cx="85" cy="38" r="6" fill="#edb052"/></svg>
 <h2 id="message"></h2><p id="hint"></p></div>
 <footer hidden><button id="prev">Previous</button><span id="page"></span><button id="next">Next</button></footer>
 </section>
-<p><small>For videos without a recording start time, the monitor shows the review time. Check the image for the video position.</small></p>
+<p class="note"><small>Alerts are review cues, not findings of misconduct. For videos without a recording start time, the monitor shows the review time. Check the image for the video position.</small></p>
 </main>
 <dialog aria-labelledby="title">
 <div class="row"><h2 id="title"></h2><button id="close">Close</button></div>
@@ -118,7 +112,6 @@ Surveillance <span id="status" role="status">Connecting</span></div></header>
 <script>
 const $ = selector => document.querySelector(selector)
 const label = key => key ? key[0].toUpperCase()+key.slice(1).replaceAll('_',' ') : 'All snapshots'
-const colors=['#54d4bf','#368edb','#e99b35','#de6473','#7765bb']
 const size=24
 let rows=[], category='', page=0, previous=''
 function describe(r){
@@ -148,7 +141,7 @@ function render(){
   $('#page').textContent='Page '+(page+1)+' of '+pages
   $('#empty').hidden=!!n
   $('#message').textContent=rows.length?'No matching snapshots':'No snapshots yet'
-  $('#hint').textContent=rows.length?'Try another category, date or search term.':'Start the monitor with Run.cmd. Saved photos will appear here automatically.'
+  $('#hint').textContent=rows.length?'Try another category, date or search term.':'Saved photos will appear here automatically.'
   $('#grid').replaceChildren(...matches.slice(page*size,(page+1)*size).map(r=>{
     const card=document.createElement('button')
     card.className='card'
@@ -215,9 +208,9 @@ async function refresh(){
         const total=key?rows.filter(r=>r.category===key).length:rows.length
         btn.value=key
         btn.textContent=label(key)
-        btn.insertAdjacentHTML('beforeend','<strong>'+total+'</strong><meterbar><i></i></meterbar>')
-        btn.style.setProperty('--tone',colors[i])
-        btn.querySelector('i').style.width=100*total/(rows.length||1)+'%'
+        const count=document.createElement('b')
+        count.textContent=String(total)
+        btn.append(count)
         btn.onclick=()=>{category=key;filter()}
         return btn
       }))
@@ -232,6 +225,18 @@ async function refresh(){
 }
 refresh()
 let lastFrame=""
+async function metrics(){
+  try{
+    const res=await fetch('/metrics',{headers:{'X-Local-Viewer':'1'},cache:'no-store'})
+    if(!res.ok) return
+    const data=await res.json()
+    $('#stats').hidden=false
+    $('#statPeople').textContent=data.people ?? '-'
+    $('#statPhones').textContent=data.phones ?? '-'
+    $('#statStream').textContent=data.source_width?data.source_width+' × '+data.source_height:'-'
+    $('#statInfer').textContent=data.inference_ms!=null?data.inference_ms+' ms':'-'
+  }catch{}
+}
 async function live(){
   const preview=$('#preview')
   let delay=1200
@@ -253,6 +258,7 @@ async function live(){
       URL.revokeObjectURL(old)
       delay=0
     }
+    metrics()
     $('#hint').textContent=rows.length?$('#hint').textContent:'Saved photos will appear here automatically.'
   }catch{
     lastFrame=""

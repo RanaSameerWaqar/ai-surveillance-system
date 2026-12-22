@@ -1,6 +1,7 @@
 """Pose and motion checks for camera alerts. All history is session local."""
 from collections import deque
 from itertools import combinations
+import cv2
 import numpy as np
 
 
@@ -77,6 +78,42 @@ def body_visible(box, points):
     return len(face_visible) >= 2 or hips_visible.all()
 
 
+def room_visible(box, points):
+    """Accept overhead CCTV poses that desks and camera angle distort."""
+    if body_visible(box, points):
+        return True
+    if points.shape != (17, 3):
+        return False
+    x, y, w, h = box
+    if w <= 0 or h <= 0:
+        return False
+    visible = points[:, 2] >= .40
+    if not visible[5:7].all():
+        return False
+    shoulders = points[5:7, :2]
+    # Overhead views tilt the shoulder line and push hips outside the box.
+    pad_x, pad_y = .08 * w, .08 * h
+    if (np.any(shoulders[:, 0] < x - pad_x) or np.any(shoulders[:, 0] > x + w + pad_x)
+            or np.any(shoulders[:, 1] < y - pad_y) or np.any(shoulders[:, 1] > y + h + pad_y)):
+        return False
+    span = float(np.linalg.norm(shoulders[0] - shoulders[1]))
+    if span < max(5, .07 * w):
+        return False
+    # Back-facing seated people under an overhead camera can show a steep shoulder line.
+    if abs(float(shoulders[0, 1] - shoulders[1, 1])) > max(.80 * span, .40 * h):
+        return False
+    face = points[:5]
+    face_visible = face[face[:, 2] >= .40, :2]
+    wrists = points[9:11]
+    wrist_visible = wrists[wrists[:, 2] >= .40]
+    if len(face_visible) < 2 and not len(wrist_visible):
+        return False
+    if len(face_visible):
+        if float(face_visible[:, 1].min()) >= float(shoulders[:, 1].mean()) + .12 * max(span, 8):
+            return False
+    return np.count_nonzero(visible[5:]) >= 3 or len(face_visible) >= 2
+
+
 def hand_distance(points, box):
     wrists = points[9:11]
     wrists = wrists[wrists[:, 2] >= .4, :2]
@@ -111,6 +148,25 @@ def mouth_state(points):
     return None
 
 
+def hand_at_mouth(frame, points):
+    """Close-up webcam fallback when pose wrists are cropped or too weak."""
+    if frame is None or points.shape != (17, 3) or points[0, 2] < .5:
+        return False
+    if mouth_state(points) is True:
+        return True
+    span = upper_scale(points)
+    nx, ny = (float(v) for v in points[0, :2])
+    height, width = frame.shape[:2]
+    ycrcb = cv2.cvtColor(frame, cv2.COLOR_BGR2YCrCb)
+    mask = cv2.inRange(ycrcb, (0, 133, 77), (255, 173, 127))
+    top, bottom = max(0, int(ny)), min(height, int(ny + .45*span))
+    face_half = .22 * span
+    left = mask[top:bottom, max(0, int(nx-.55*span)):max(0, int(nx-face_half))]
+    right = mask[top:bottom, min(width, int(nx+face_half)):min(width, int(nx+.55*span))]
+    side = int(np.count_nonzero(left) + np.count_nonzero(right))
+    return side > .11 * span * span
+
+
 class Activity:
     def __init__(self, gap):
         self.gap = gap
@@ -119,6 +175,9 @@ class Activity:
         self.pairs = {}
         self.gestures = {}
         self.smoke_votes = {}
+        self.holds = {}
+        self.close_pairs = {}
+        self.harassment = False
 
     def smoke_evidence(self, tid, now, positive):
         """Two visually supported approaches can be separated by a lowered hand."""
@@ -129,13 +188,16 @@ class Activity:
             times.append(now)
         return positive and len(times) >= 2 and now-times[0] >= 1.5
 
-    def smoking_motion(self, tid, points, now):
+    def smoking_motion(self, tid, points, now, state=None):
         # A resting hand cannot start an alert. Require two approaches.
-        state = mouth_state(points)
+        if state is None:
+            state = mouth_state(points)
         last, away, first, confirmed = self.gestures.get(tid, (now, False, None, False))
         if now-last > self.gap or (first is not None and now-first > 30):
             away, first, confirmed = False, None, False
-        if state is False:
+        if state is False or state is None:
+            # Cropped or resting hands are away from the mouth. A later raise
+            # can then count as an approach on a close laptop camera.
             away, confirmed = True, False
         elif state is True and away:
             if first is None:
@@ -145,6 +207,22 @@ class Activity:
             away = False
         self.gestures[tid] = now, away, first, confirmed
         return state is True and confirmed
+
+    def smoking_hold(self, tid, points, now, state=None):
+        """Close-up demo: a hand kept at the mouth can support smoking."""
+        if state is None:
+            state = mouth_state(points)
+        last, start = self.holds.get(tid, (now, None))
+        if now-last > self.gap:
+            start = None
+        if state is True:
+            if start is None:
+                start = now
+            held = now-start >= 1.2
+        else:
+            start, held = None, False
+        self.holds[tid] = now, start
+        return held
 
     def interaction(self, poses, now):
         # Fit a robust baseline of upper body displacement from live observations.
@@ -173,6 +251,7 @@ class Activity:
         self.previous = {tid:(now,p) for tid,p in poses.items()}
         self.gestures = {k:v for k,v in self.gestures.items() if now-v[0] <= self.gap}
         self.smoke_votes = {k:v for k,v in self.smoke_votes.items() if k in self.gestures}
+        self.holds = {k:v for k,v in self.holds.items() if now-v[0] <= self.gap}
         pairs = {}
         for a,b in combinations(sorted(moving), 2):
             p,q = poses[a],poses[b]
@@ -185,4 +264,20 @@ class Activity:
                    for k,other in ((p,q),(q,p))):
                 pairs[a,b] = self.pairs.get((a,b),0)+1
         self.pairs = pairs
+        close = {}
+        for a, b in combinations(sorted(poses), 2):
+            p, q = poses[a], poses[b]
+            span = max(np.linalg.norm(k[5, :2] - k[6, :2]) for k in (p, q))
+            gap = float(np.linalg.norm(p[5:7, :2].mean(0) - q[5:7, :2].mean(0)))
+            if gap > 1.55 * max(span, 8):
+                continue
+            # Seated neighbors stay close. Require motion plus a hand at the other head or torso.
+            if a not in moving and b not in moving:
+                continue
+            if any(hand_distance(k, (*other[5:7, :2].mean(0), 0, 0)) < .55 or
+                   (other[0, 2] >= .45 and hand_distance(k, (*other[0, :2], 0, 0)) < .55)
+                   for k, other in ((p, q), (q, p))):
+                close[a, b] = self.close_pairs.get((a, b), 0) + 1
+        self.close_pairs = close
+        self.harassment = any(count >= 3 for count in close.values())
         return any(count >= 2 for count in pairs.values())

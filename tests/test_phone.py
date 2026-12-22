@@ -39,8 +39,24 @@ class PhoneTests(unittest.TestCase):
                                ("1529156069898-49953e39b3ac", False)]:
             # Read each regression photo.
             frame = cv2.imread(str(DATA / "evaluation" / (stem + ".jpg")))
+            people, phones = app.detect(frame)
             # Compare phone presence with the expected label.
-            self.assertEqual(bool(app.detect(frame)[1]), expected)
+            self.assertEqual(bool(phones), expected)
+            # A cropped torso is a person even when pose landmarks are hidden.
+            if stem == "1512428559087-560fa5ceab42" and app.aux:
+                self.assertTrue(people)
+        # Live CCTV and webcam must keep the same pretrained person and phone boxes.
+        frame = cv2.imread(str(DATA / "evaluation" / "1512428559087-560fa5ceab42.jpg"))
+        for live, webcam in ((True, False), (True, True)):
+            monitor = Monitor(live=live, webcam=webcam)
+            people, phones = monitor.detect(frame)
+            self.assertTrue(people)
+            self.assertTrue(phones)
+            marks, _ = monitor.analyze(frame, 0.0)
+            labels = {label for _, label in marks}
+            self.assertIn("phone", labels)
+            self.assertTrue(any(label != "phone" for label in labels))
+            self.assertNotIn("possible phone use", labels)
 
 
 class PhoneSceneTest(unittest.TestCase):

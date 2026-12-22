@@ -94,7 +94,18 @@ def acquire(lock):
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
 
 
-def capture(camera, stop, send, once=False):
+PREVIEW_WIDTH = 640
+ROOM_WIDTH = 1280
+
+
+def limit_width(frame, width):
+    h, w = frame.shape[:2]
+    if w <= width:
+        return frame
+    return cv2.resize(frame, (width, max(1, round(h*width/w))), interpolation=cv2.INTER_LINEAR)
+
+
+def capture(camera, stop, send, once=False, *, sample=False):
     os.environ["OPENCV_FFMPEG_CAPTURE_OPTIONS"] = "rtsp_transport;" + camera.transport
     timeout = [cv2.CAP_PROP_OPEN_TIMEOUT_MSEC, 8000, cv2.CAP_PROP_READ_TIMEOUT_MSEC, 8000]
     # Leave CPU capacity for hand and pose inference on the same laptop.
@@ -112,8 +123,19 @@ def capture(camera, stop, send, once=False):
             reason = OPEN_FAILED
             cap = cv2.VideoCapture(camera.url, cv2.CAP_FFMPEG, timeout)
             if cap.isOpened():
+                next_sample = 0.
                 while not stop.is_set():
-                    ok, frame = cap.read()
+                    if sample:
+                        # Drain compressed video, skipping BGR conversion for unused frames.
+                        if not cap.grab():
+                            break
+                        now = monotonic()
+                        if now < next_sample:
+                            continue
+                        next_sample = now + .15
+                        ok, frame = cap.retrieve()
+                    else:
+                        ok, frame = cap.read()
                     if not ok or frame is None or not frame.size:
                         break
                     send(0, frame)
@@ -142,12 +164,12 @@ def capture_webcam(index, stop, send, once=False):
         stream = None
         reason = OPEN_FAILED
         try:
-            stream = cv2.VideoCapture(index)
+            # Use DirectShow for legacy HP imaging drivers that hang on MSMF.
+            stream = cv2.VideoCapture(index, cv2.CAP_DSHOW if os.name == "nt" else cv2.CAP_ANY)
             if stream.isOpened():
                 # Some drivers negotiate a different resolution or frame rate.
                 stream.set(cv2.CAP_PROP_FRAME_WIDTH, 640)
-                stream.set(cv2.CAP_PROP_FRAME_HEIGHT, 360)
-                stream.set(cv2.CAP_PROP_FPS, 15)
+                stream.set(cv2.CAP_PROP_FRAME_HEIGHT, 480)
                 next_frame = 0.
                 while not stop.is_set():
                     ok, frame = stream.read()
@@ -181,30 +203,25 @@ def capture_webcam(index, stop, send, once=False):
 def worker():
     # Only fixed status codes and raw BGR pixels cross the process boundary.
     out = sys.stdout.buffer
-    next_full = next_preview = 0.
+    next_full = 0.
+    room = "--webcam" not in sys.argv and "--once" not in sys.argv
     cv2.setNumThreads(1)
 
     def send(code, frame=None):
-        nonlocal next_full, next_preview
+        nonlocal next_full
         if frame is None:
-            next_full = next_preview = 0.
+            next_full = 0.
             out.write(HEADER.pack(0, code))
         else:
-            h, w, _ = frame.shape
             now = monotonic()
-            if w > 960 and now < next_full:
-                # Drain the stream even when no preview refresh is due.
-                if now < next_preview:
-                    return
-                # A 2304x1296 frame takes nearly 9 MB. Send intermediate
-                # frames at display size to keep the capture pipe draining.
-                frame = cv2.resize(frame, (960,max(1,round(h*960/w))))
-                h,w = frame.shape[:2]
+            preview = room and now < next_full
+            if room:
+                frame = limit_width(frame, PREVIEW_WIDTH if preview else ROOM_WIDTH)
+                if not preview:
+                    next_full = now + .65
+            h, w = frame.shape[:2]
+            if preview:
                 w |= PREVIEW
-            else:
-                # Keep the 9 MB main stream from flooding the Windows pipe.
-                next_full = now+(.50 if w > 1920 else .20)
-            next_preview = now+.125
             out.write(HEADER.pack(w, h))
             out.write(memoryview(frame).cast("B"))
         out.flush()
@@ -241,7 +258,7 @@ def worker():
         except OSError:
             send(BUSY)
             return
-        capture(camera, stop, send, "--once" in sys.argv)
+        capture(camera, stop, send, "--once" in sys.argv, sample=room)
 
 
 def start_capture(once=False, webcam=None):

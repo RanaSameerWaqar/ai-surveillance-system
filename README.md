@@ -3,12 +3,12 @@
     <img src="docs/brand/prime-vertex-studio.png" alt="Prime Vertex Studio" width="360">
   </a>
   <h1>AI Surveillance System</h1>
-  <p>Review live camera feeds and recorded video for possible phone use, smoking, and fights.</p>
+  <p>Review live camera feeds and recorded video for people, phone use, smoking, fights, and close-contact harassment cues.</p>
   <p>
     <img alt="Python" src="https://img.shields.io/badge/Python-3-0084F0?style=flat-square">
     <img alt="OpenCV" src="https://img.shields.io/badge/OpenCV-4.10%2B-0084F0?style=flat-square">
-    <img alt="Detector NanoDet-Plus" src="https://img.shields.io/badge/Detector-NanoDet--Plus-0084F0?style=flat-square">
-    <img alt="Status Prototype" src="https://img.shields.io/badge/Status-Prototype-243449?style=flat-square">
+    <img alt="Detector YOLO11n" src="https://img.shields.io/badge/Detector-YOLO11n-4a5562?style=flat-square">
+    <img alt="Status Prototype" src="https://img.shields.io/badge/Status-Prototype-4a5562?style=flat-square">
   </p>
   <p><a href="#quick-start">Quick start</a> &nbsp; &bull; &nbsp; <a href="#event-snapshots">Snapshots</a> &nbsp; &bull; &nbsp; <a href="#how-alerts-work">Alert logic</a> &nbsp; &bull; &nbsp; <a href="#evaluate-the-models">Evaluation</a> &nbsp; &bull; &nbsp; <a href="#training">Training</a></p>
 </div>
@@ -63,6 +63,7 @@ The monitor saves a full-frame JPEG on the first qualifying alert and again afte
 | `avidence/phone_use/` | Sustained possible phone use |
 | `avidence/smoking/` | Sustained possible smoking |
 | `avidence/fighting/` | Possible fight, with one timer for the whole scene |
+| `avidence/harassment/` | Repeated close-range hand contact, with one timer for the whole scene |
 
 Brief phone proximity and hand movements alone do not trigger photos. The image caption includes the event, track or scene, and date and time. Cameras use the computer's local clock at frame acquisition. Recorded files use elapsed video time for cooldowns. Without a known recording start, the caption marks the review date and video offset. To show the original event date, supply the actual first-frame timestamp. The following example enables snapshot saving. Replace the timestamp with the actual start of your recording.
 
@@ -91,12 +92,13 @@ The monitor processes frames locally, draws detection boxes, and prints the fram
 | Possible phone use | A detected device must stay close to a visible hand and show grip or coordinated motion on one tracked person. | Check the image for an actual device. A visible phone does not prove what its owner is doing. |
 | Possible smoking | A classifier scores the upper-body crop using [MobileNetV2](https://github.com/onnx/models/tree/main/validated/vision/classification/mobilenet) features. | Check for a visible cigarette. Eating and similar gestures can trigger alerts. |
 | Possible fight | A scene classifier compares features from five frames sampled about 250 milliseconds apart. | Review the whole interaction. The training label covers a range of violent scenes. |
+| Possible harassment | Two tracked people stay close, at least one is moving, and a hand stays near the other person's head or torso across several frames. | Review the interaction. Sitting close, handing papers, or a handshake should not be treated as a finding. |
 
 Phone alerts require at least three device observations in five live camera frames or four analyzed file frames over at least 0.4 seconds, with handling cues in at least two. A phone lying near someone or an isolated hand gesture should not create a usage event. Smoking and fight alerts also check pose and motion when the pose model is available.
 
 ### Seated people in a shared room
 
-The live dashboard checks an overlapping section of wide, high-resolution frames for distant poses. It rotates between sides every four analysis passes. The phone check can recognize an upright phone supported near the lower edge or a landscape phone between both hands. It rejects ambiguous ownership and device centers inside detected laptop, mouse or keyboard regions. Overlap with a computer can hide a real phone.
+The SAP Room dashboard can read the recorder's main stream (channel suffix 01) on CPU. It caps the preview at 640 pixels wide and samples up to 1280 pixels wide for detection and snapshots. Overlapping tiles alternate between room sides. Only fresh wrist measurements contribute to phone alerts. The local review console shows the live feed, people and phone counts, inference time, and the snapshot library. The phone check can recognize an upright phone supported near the lower edge or a landscape phone between both hands. It rejects ambiguous ownership and device centers inside detected laptop, mouse or keyboard regions. Overlap with a computer can hide a real phone.
 
 For smoking, the live monitor looks for repeated hand-to-mouth approaches and scores a crop around the face and hand. Nearby phones, cups and bottles suppress the smoking check. A gesture alone cannot establish smoking.
 
@@ -111,18 +113,18 @@ Person tracks use temporary IDs local to each monitor instance; they are not emp
 After setup, run the checker without opening a camera or retraining the models.
 
 ~~~powershell
-.\.runtime\Scripts\python.exe check_accuracy.py
+.\.runtime\Scripts\python.exe -m surveillance.evaluate
 ~~~
 
 Each run replaces `reports/accuracy.json`. The report includes sample counts, true and false predictions, precision, recall, and F1. Check the recorded threshold when comparing runs.
 
 ### Reference results
 
-These results use the original sample models at the default classifier threshold of **0.80**.
+These results use the current sample models at the default classifier threshold of **0.80**. Smoking training also used office upper-body negatives from the authorized main stream.
 
 | Classifier | Held-out sample | Accuracy | Positive cases detected |
 | --- | ---: | ---: | ---: |
-| Smoking | 40 images | 75% | 10 of 20 |
+| Smoking | 43 images | 77% | 11 of 20 |
 | Fight | 20 clips | 90% | 8 of 10 |
 
 The smoking test uses whole images, while the live monitor uses crops. The fight test samples the middle of each clip. The samples favor smaller files and may contain related scenes across splits. These scores measure the classifiers on that sample and cannot predict live alert accuracy.
@@ -135,28 +137,28 @@ The monitor combines NanoDet-Plus with the [YOLO11n detector and pose models](ht
 .\.runtime\Scripts\python.exe -m tools.phone_models
 ~~~
 
-The monitor checks the full frame and enlarged wrist crops. It uses competing object classes and detected computer equipment to screen out likely laptop, keyboard and mouse mistakes. The existing crop classifier checks uncertain objects and detections near faces. Phone use requires the pose models. Without them the monitor can show device boxes but cannot establish handling. The filters may miss small or occluded phones, especially near a laptop or when a wrist is hidden.
+People come from the pretrained YOLO11n-pose model and the pretrained YOLO11n person class. Live CCTV also searches overlapping room tiles, where distant or partly turned people are easier to see. When pose landmarks are hidden, a YOLO11n person box can still mark that occupant. Chair-like pose shapes stay rejected unless a face is visible or YOLO11n also marks a person in that place. Phones come from the YOLO11n cell-phone class, with NanoDet as a fallback and the local crop classifier only for uncertain boxes. A visible phone is drawn even when handling is not confirmed. The monitor checks the full frame, enlarged wrist crops, and overlapping room tiles on the 1280-wide analysis view. It uses competing object classes and detected computer equipment to screen out likely laptop, keyboard and mouse mistakes. Phone use requires the pose models. Without them the monitor can show device boxes but cannot establish handling. The filters may miss small or occluded phones, especially near a laptop or when a wrist is hidden.
 
 The classifier used 96 images for training and 24 for validation from [IITR on Kaggle](https://www.kaggle.com/datasets/lakshyataragi/mobilephoneusagedatasetiitr). Another 30 development images informed the choice of method. On 20 additional images, the original detector flagged 0 of 10 positive images and 1 of 10 negatives. The new version flagged 4 positives and 2 negatives. Only 2 of 10 labeled boxes matched at 0.50 IoU. Some annotations include hands. The sample favors small files and may include related scenes. Actual phone use requires separate activity labels.
 
 Run the phone benchmark with the bundled archive. It writes reports/phone.json. The fresh results refer to those last 20 images.
 
 ~~~powershell
-.\.runtime\Scripts\python.exe -m surveillance.train_phone --check
+.\.runtime\Scripts\python.exe -m surveillance.train phone --check
 ~~~
 
 To recreate the archive if missing, run the first command below. The second retrains and replaces the local phone weights.
 
 ~~~powershell
 .\.runtime\Scripts\python.exe -m tools.subset phone 85
-.\.runtime\Scripts\python.exe -m surveillance.train_phone
+.\.runtime\Scripts\python.exe -m surveillance.train phone
 ~~~
 
 <details>
 <summary><strong>Compare thresholds, add annotations, or run software tests</strong></summary>
 
 ~~~powershell
-.\.runtime\Scripts\python.exe check_accuracy.py --threshold 0.6
+.\.runtime\Scripts\python.exe -m surveillance.evaluate --threshold 0.6
 .\.runtime\Scripts\python.exe -m unittest discover -v
 ~~~
 
@@ -174,7 +176,9 @@ The included classifiers use samples from Kaggle's [Cigarette Smoker Detection](
 
 ~~~powershell
 .\.runtime\Scripts\python.exe -m surveillance.train smoking --archive data/archives/smoking-sample.zip
+.\.runtime\Scripts\python.exe -m surveillance.train smoking --archive data/archives/smoking-sample.zip --extra-negatives data/cache/room/negatives
 .\.runtime\Scripts\python.exe -m surveillance.train fight --archive data/archives/fight-sample.zip
+.\.runtime\Scripts\python.exe -m surveillance.train phone
 ~~~
 
 To rebuild the sample archives, run `python -m tools.subset smoking 100` and `python -m tools.subset fight 50` in the activated environment. Retrain after changing the samples. For full downloads and training, run `python -m tools.prepare` with several GB of free space. Check dataset permissions before redistribution.
@@ -183,13 +187,15 @@ To rebuild the sample archives, run `python -m tools.subset smoking 100` and `py
 
 | Location | Contents |
 | --- | --- |
-| [surveillance/](surveillance/) | Inference, feature extraction, model training, and shared paths |
-| [check_accuracy.py](check_accuracy.py) | Evaluation of saved models and annotated photos |
+| [surveillance/](surveillance/) | Capture, inference, training, evaluation, dashboard, and shared paths |
+| [surveillance/evaluate.py](surveillance/evaluate.py) | Evaluation of saved models and annotated photos |
 | `models/` | ONNX networks and trained classifier weights |
 | `data/` | Evaluation photos, sample videos, dataset archives, and download cache |
-| [tools/](tools/) | Dataset preparation and download utilities |
+| [tools/](tools/) | Dataset preparation, camera checks, and dashboard stop helpers |
 | [tests/](tests/) | Inference and evaluation tests |
 | `reports/`, `logs/`, `dist/` | Evaluation output, download logs, and packaged releases |
+
+Root `check_accuracy.py`, `check_camera.py`, `train.py`, and `surveillance/train_phone.py` remain as thin compatibility wrappers.
 
 ---
 
@@ -210,13 +216,13 @@ Double-click the start file and keep its console open. Closing the browser tab
 leaves detection running. Use the corresponding stop file to release the camera.
 Run one dashboard at a time to reduce laptop load.
 
-The webcam dashboard requests 640 × 360 at 15 fps and defaults to camera 0.
+The webcam dashboard requests 640 × 480, limits output to 15 fps and defaults to camera 0.
 To try another camera, run `.\WebcamDashboard.cmd 1` in PowerShell. Close Run.cmd
 first if it already uses that webcam. No SAP Room credentials are needed.
 
-Both dashboards show live video and automatically save a startup photo and
-timestamped snapshots for phone use, smoking and fighting. Repeat captures
+Both dashboards show live video, people and inference timing, and automatically save a startup photo and
+timestamped snapshots for phone use, smoking, fighting and harassment cues. Repeat captures
 for the same person and event have a 60-second cooldown. The webcam stores
-its own startup, phone_use, smoking and fighting folders under **avidence/webcam/**.
+its own startup, phone_use, smoking, fighting and harassment folders under **avidence/webcam/**.
 Filter the gallery by category or open a photo to review or download it.
 Deleting photos in either dashboard affects only that dashboard's library.
