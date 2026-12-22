@@ -106,12 +106,17 @@ def infer(net, inputs, pose=False, workspaces=None, drinks=None, people=None,
     if not pose:
         # Read laptop, mouse and keyboard boxes from the same COCO pass.
         if workspaces is not None:
-            workspace_scores = rows[:, [67, 68, 70]].max(axis=1)
-            for index in np.flatnonzero((workspace_scores >= .35) & (workspace_scores >= rows[:,71] + .08)):
+            # COCO screen, laptop, mouse and keyboard after four box channels.
+            workspace_scores = rows[:, [66, 67, 68, 70]].max(axis=1)
+            screens = rows[:, 66:68].max(axis=1)
+            # Keep competing screen anchors even when a crop slightly favors phone.
+            screen = (screens >= .30) & (screens >= rows[:,71] * .75)
+            equipment = (workspace_scores >= .35) & (workspace_scores >= rows[:,71] + .08)
+            for index in np.flatnonzero(screen | equipment):
                 cx, cy, bw, bh = rows[index, :4]
                 mapped = ((cx-x-bw/2)/scale, (cy-y-bh/2)/scale, bw/scale, bh/scale)
                 # Phone-sized keyboard or mouse hits would otherwise hide a real device.
-                if min(mapped[2:]) < 16:
+                if min(mapped[2:]) < 8:
                     continue
                 workspaces.append(mapped)
         # COCO bottle, wine glass and cup, after four geometry channels.
@@ -161,7 +166,7 @@ def infer(net, inputs, pose=False, workspaces=None, drinks=None, people=None,
     # Return surviving predictions.
     return result
 
-def hand_devices(net, frame, poses, *, scored=False):
+def hand_devices(net, frame, poses, *, scored=False, room_pass=None):
     """Magnify hands in a single detector pass, prioritizing raised wrists."""
     from .activity import hand_distance
     regions = []
@@ -179,13 +184,20 @@ def hand_devices(net, frame, poses, *, scored=False):
                 x,y = points[index,:2] + np.clip((points[index,:2]-elbow[:2])*.18,
                                                 -.1*side, .1*side)
             regions.append((lifted,x,y,side,points))
+    if room_pass is not None and regions:
+        # Cycle through desk positions in groups. Preserve three passes for votes.
+        regions.sort(key=lambda r: r[1])
+        offset = (room_pass // 3 * 4) % len(regions)
+        regions = regions[offset:] + regions[:offset]
+    else:
+        regions.sort(key=lambda r:r[0], reverse=True)
     tiles = []
     canvas = np.full((480,640,3),114,np.uint8)
     columns = 3 if len(regions)>4 else 2
     width = 640//columns
     size = min(width,240)
     pad = (width-size)//2
-    for _,x,y,side,points in sorted(regions,key=lambda item:item[0],reverse=True):
+    for _,x,y,side,points in regions:
         if len(tiles) == columns*2:
             break
         if any(abs(x-l-w/2)<.3*w and abs(y-t-h/2)<.3*h for l,t,w,h,_ in tiles):
@@ -218,9 +230,48 @@ def on_computer(box, workspaces):
     """Suppress small proposals inside a detected laptop, keyboard or mouse."""
     x, y, w, h = box
     area = max(1, w * h)
-    return any(min(c, d) >= 28 and c * d > 2.2 * area
-               and a <= x+w/2 <= a+c and b <= y+h/2 <= b+d
-               for a,b,c,d in workspaces)
+    for a,b,c,d in workspaces:
+        if min(c,d) < 20:
+            continue
+        intersection = max(0,min(x+w,a+c)-max(x,a))*max(0,min(y+h,b+d)-max(y,b))
+        if intersection >= .50*area or (c*d > 2.2*area and
+                a <= x+w/2 <= a+c and b <= y+h/2 <= b+d):
+            return True
+    return False
+
+
+def using_computer(points, workspaces):
+    """A visible wrist at an input device or screen vetoes that track only."""
+    pad = max(2., .10 * upper_scale(points))
+    return any(a-pad <= x <= a+w+pad and b-pad <= y <= b+h+pad
+               for x,y,confidence in points[9:11] if confidence >= .4
+               for a,b,w,h in workspaces)
+
+
+def room_hold(points, box, result):
+    """Require visible support above desk level in the current room frame."""
+    if not result.held or result.distance > .14 or max(box[2:]) > .90*result.span:
+        return False
+    if min(points[5:7,2]) < .40:
+        return False
+    shoulder_y = points[5:7,1].mean()
+    if result.center[1] > shoulder_y + .80*result.span:
+        return False
+    # A wrist alongside a flat phone or sliding mouse is insufficient.
+    return result.hand[1] >= result.center[1] + .12*box[3] or chest_support(points, box, result)
+
+
+def chest_support(points, box, result):
+    """An upright phone can be gripped on its side with a raised forearm."""
+    span = result.span
+    elbow = points[result.side-2]
+    shoulders = points[5:7,:2].mean(axis=0)
+    dx, dy = result.center - shoulders
+    return bool(box[3] >= 1.15*box[2] and max(box[2:]) <= .85*span
+                and abs(dx) <= .75*span and -.35*span <= dy <= .60*span
+                and result.distance <= .09 and elbow[2] >= .45
+                and elbow[1]-result.hand[1] >= .18*span
+                and result.hand[1] >= result.center[1]-.05*box[3])
 
 
 def near_face(box, poses):
@@ -243,7 +294,7 @@ class Grip(NamedTuple):
     held: bool
 
 
-def grip(points, box):
+def grip(points, box, *, room=False):
     """Return a visible gripping hand and the strength of the handling cue."""
     x,y,w,h = box
     center = np.array([x+w/2, y+h/2])
@@ -280,7 +331,13 @@ def grip(points, box):
     straddled = min(points[9:11,0]) < center[0] < max(points[9:11,0])
     two_hands = len(wrists)==2 and above and (h>w or (chest and straddled))
     held = (raised and above) or two_hands or bottom_grip
-    return Grip(distance, i, center, points[i,:2].copy(), span, bool(held))
+    result = Grip(distance, i, center, points[i,:2].copy(), span, bool(held))
+    if room:
+        for dist, side in sorted(wrists):
+            candidate = Grip(dist, side, center, points[side,:2].copy(), span, True)
+            if chest_support(points, box, candidate):
+                return candidate
+    return result
 
 
 def _mouth_point(points):
@@ -372,20 +429,30 @@ def torso_hold(points, box):
 
 class Handling:
     """Confirm repeated hand and device observations for the same person."""
-    def __init__(self, gap, window=4, webcam=False):
+    def __init__(self, gap, window=4, webcam=False, room=False):
         self.window = window
         self.gap = gap
         self.webcam = webcam
+        self.room = room
         self.history = {}
+        self.supported = set()
+        self.rejections = {}
 
-    def update(self, poses, boxes, workspaces, now):
+    def update(self, poses, boxes, workspaces, now, *, cropped=()):
         candidates = {}
+        self.supported = set()
+        self.rejections = dict(screen=0, no_wrist=0, ambiguous=0, computer=0, unsupported=0)
+        blocked = {tid for tid, points in poses.items()
+                   if self.room and using_computer(points, workspaces)}
+        for tid in blocked:
+            self.history.pop(tid, None)
         for index, box in enumerate(boxes):
             if on_computer(box, workspaces):
+                self.rejections["screen"] += 1
                 continue
             matches = []
             for tid, points in poses.items():
-                result = grip(points, box)
+                result = grip(points, box, room=self.room)
                 if result is None and self.webcam:
                     result = face_hold(points, box)
                 if result is None and self.webcam:
@@ -394,11 +461,26 @@ class Handling:
                     matches.append((tid, result))
             matches.sort(key=lambda match: match[1].distance)
             if not matches or (len(matches)>1 and matches[1][1].distance-matches[0][1].distance<.10):
+                self.rejections["ambiguous" if matches else "no_wrist"] += 1
                 continue
             tid, result = matches[0]
+            # For a tightly cropped subject, allow a preview box when the
+            # wrist is visibly inside the lower half. Never count it as a vote.
+            points = poses[tid]
+            if (self.room and tid in cropped and tid not in blocked and max(points[5:7,2]) < .4
+                    and points[result.side,2] >= .8 and result.distance == 0
+                    and result.hand[1] > result.center[1] + .15*box[3]
+                    and max(box[2:]) <= .8*result.span):
+                self.supported.add(index)
+            # Resolve ownership first so a blocked user's phone cannot be
+            # reassigned to a more distant colleague.
+            if tid in blocked or (self.room and not room_hold(poses[tid], box, result)):
+                self.rejections["computer" if tid in blocked else "unsupported"] += 1
+                continue
             if tid not in candidates or result.distance < candidates[tid][1].distance:
                 candidates[tid] = index, result
 
+        self.supported.update(index for index, _ in candidates.values())
         confirmed = {}
         self.history = {k:v for k,v in self.history.items() if now-v[-1][0]<=self.gap}
         for tid in poses.keys() | self.history.keys():

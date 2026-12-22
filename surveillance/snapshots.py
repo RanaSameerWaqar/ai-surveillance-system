@@ -68,7 +68,7 @@ def event_time(captured, video_seconds=None, recording_start=None):
 
 
 # Render a standalone review image.
-def annotate(frame, event, stamp, source):
+def annotate(frame, event, stamp, source, *, crop_phone=False):
     # Draw only this event's boxes. Other alerts get separate snapshots.
     picture = frame.copy()
     # Draw the person and associated devices in contrasting colors.
@@ -80,6 +80,13 @@ def annotate(frame, event, stamp, source):
             x, y, w, h = box
             # Use inclusive endpoints within the box.
             cv2.rectangle(picture, (x,y), (x+w-1,y+h-1), color, 3)
+    if crop_phone and event.category == "phone_use" and event.person and event.phones:
+        boxes = (event.person, *event.phones)
+        left = max(0, min(b[0] for b in boxes))
+        top = max(0, min(b[1] for b in boxes))
+        right = max(b[0]+b[2] for b in boxes)
+        bottom = max(b[1]+b[3] for b in boxes)
+        picture = picture[top:bottom, left:right]
     # Put the caption above the image so it cannot cover the subject.
     who = "Scene" if event.track is None else f"Track {event.track}"
     # Show both event context and the time source.
@@ -109,7 +116,8 @@ def annotate(frame, event, stamp, source):
 # Own session-specific capture timers.
 class SnapshotWriter:
     # Allow tests to use isolated temporary folders.
-    def __init__(self, root=ROOT / "avidence", cooldown=60):
+    def __init__(self, root=ROOT / "avidence", cooldown=60, *, crop_phone=False):
+        self.crop_phone = crop_phone
         # Normalize path arguments.
         self.root = Path(root)
         # Validate direct API calls as well as CLI input.
@@ -178,7 +186,7 @@ class SnapshotWriter:
             # Keep the monitor running after individual storage errors.
             try:
                 # Create a private annotated copy.
-                image = annotate(frame, event, stamp, source)
+                image = annotate(frame, event, stamp, source, crop_phone=self.crop_phone)
                 # Preserve detail at high JPEG quality.
                 ok, data = cv2.imencode(".jpg", image, [cv2.IMWRITE_JPEG_QUALITY, 94])
                 # Check encoder status before writing.

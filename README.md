@@ -52,11 +52,15 @@ For console output without a preview window, add the headless option.
 
 ## Event snapshots
 
-The monitor creates the three folders below automatically. To clear saved photos, stop the monitor and remove the JPEG files inside those folders. The folders can stay in place. The standalone crop extractor writes to its own output folder and is independent of the monitor.
+SAP Room saves phone evidence only after three supported grip observations in the last five analysis passes, including the current pass. A phone box alone does not trigger a photo. The room requires a visible wrist supporting the phone above desk level. If either wrist overlaps a detected screen, laptop, keyboard or mouse, that person must qualify again from the beginning. A nearby colleague can still qualify independently.
+
+Room phone photos include the tracked person and associated phone, with a timestamp above the crop. Overlapping subjects can still appear. Review each capture for errors. Hidden hands, small objects and computer equipment outside the camera view can cause misses or false alerts.
+
+The monitor creates the event folders below automatically. To clear saved photos, stop the monitor and remove the JPEG files inside those folders. The folders can stay in place. The standalone crop extractor writes to its own output folder and is independent of the monitor.
 
 The public photos in `data/evaluation/` are labeled inputs for the accuracy checker. Running the checker does not open the webcam or save event photos.
 
-The monitor saves a full-frame JPEG on the first qualifying alert and again after **60 seconds** if the alert remains active. A countdown shows the next eligible capture. Each temporary track has an independent clock for each category. A lost track can return under a new number, and restarting the application resets timers. These IDs do not identify people across sessions.
+The monitor saves a JPEG on the first qualifying alert and again after **60 seconds** if the alert remains active. A countdown shows the next eligible capture. Each temporary track has an independent clock for each category. A lost track can return under a new number, and restarting the application resets timers. These IDs do not identify people across sessions.
 
 | Folder under the project root | Trigger |
 | --- | --- |
@@ -137,7 +141,7 @@ The monitor combines NanoDet-Plus with the [YOLO11n detector and pose models](ht
 .\.runtime\Scripts\python.exe -m tools.phone_models
 ~~~
 
-People come from the pretrained YOLO11n-pose model and the pretrained YOLO11n person class. Live CCTV also searches overlapping room tiles, where distant or partly turned people are easier to see. When pose landmarks are hidden, a YOLO11n person box can still mark that occupant. Chair-like pose shapes stay rejected unless a face is visible or YOLO11n also marks a person in that place. Phones come from the YOLO11n cell-phone class, with NanoDet as a fallback and the local crop classifier only for uncertain boxes. A visible phone is drawn even when handling is not confirmed. The monitor checks the full frame, enlarged wrist crops, and overlapping room tiles on the 1280-wide analysis view. It uses competing object classes and detected computer equipment to screen out likely laptop, keyboard and mouse mistakes. Phone use requires the pose models. Without them the monitor can show device boxes but cannot establish handling. The filters may miss small or occluded phones, especially near a laptop or when a wrist is hidden.
+People come from the pretrained YOLO11n-pose model and the pretrained YOLO11n person class. Live CCTV also searches overlapping room tiles, where distant or partly turned people are easier to see. When pose landmarks are hidden, a YOLO11n person box can still mark that occupant. Chair-like pose shapes stay rejected unless a face is visible or YOLO11n also marks a person in that place. Phones come from the YOLO11n cell-phone class, with NanoDet as a fallback and the local crop classifier only for uncertain boxes. The SAP Room preview draws a phone only when a visible hand supports it. Upright chest-height phones can qualify with a side grip and raised forearm. Screen and laptop detections suppress overlapping device boxes. The monitor checks the full frame, enlarged wrist crops, and overlapping room tiles on the 1280-wide analysis view. It uses competing object classes and detected computer equipment to screen out likely laptop, keyboard and mouse mistakes. Phone use requires the pose models. Without them the monitor can show device boxes but cannot establish handling. The filters may miss small or occluded phones, especially near a laptop or when a wrist is hidden.
 
 The classifier used 96 images for training and 24 for validation from [IITR on Kaggle](https://www.kaggle.com/datasets/lakshyataragi/mobilephoneusagedatasetiitr). Another 30 development images informed the choice of method. On 20 additional images, the original detector flagged 0 of 10 positive images and 1 of 10 negatives. The new version flagged 4 positives and 2 negatives. Only 2 of 10 labeled boxes matched at 0.50 IoU. Some annotations include hands. The sample favors small files and may include related scenes. Actual phone use requires separate activity labels.
 
@@ -220,7 +224,7 @@ The webcam dashboard requests 640 × 480, limits output to 15 fps and defaults t
 To try another camera, run `.\WebcamDashboard.cmd 1` in PowerShell. Close Run.cmd
 first if it already uses that webcam. No SAP Room credentials are needed.
 
-Both dashboards show live video, people and inference timing, and automatically save a startup photo and
+Only the webcam saves a startup photo. Both dashboards show live video, people and inference timing, and save
 timestamped snapshots for phone use, smoking, fighting and harassment cues. Repeat captures
 for the same person and event have a 60-second cooldown. The webcam stores
 its own startup, phone_use, smoking, fighting and harassment folders under **avidence/webcam/**.

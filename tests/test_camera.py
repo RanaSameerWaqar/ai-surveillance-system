@@ -288,6 +288,8 @@ class CameraTests(unittest.TestCase):
         with patch("surveillance.live.SnapshotWriter", return_value=SnapshotWriter(self.root)), patch(
                 "surveillance.camera.start_capture"), patch("surveillance.camera.packets",return_value=stream):
             LiveView().receive()
+            self.assertFalse(inventory(self.root))
+            LiveView(webcam=0).receive()
         row, = inventory(self.root)
         self.assertEqual(row["category"],"startup")
         image = cv2.imread(str(self.root/"startup"/row["name"]))

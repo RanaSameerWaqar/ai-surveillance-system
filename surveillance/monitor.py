@@ -574,7 +574,8 @@ class Monitor:
         self.fallback_people = Confirmation(confirmation_gap)
         # Keep phone handling history per person.
         self.handling = phone.Handling(track_max_age if live else confirmation_gap,
-                                       window=5 if live else 4, webcam=webcam or live)
+                                       window=5 if live else 4, webcam=webcam,
+                                       room=live and not webcam)
         self.last_devices = []
         self.workspaces = []
         self.drinks = []
@@ -679,19 +680,26 @@ class Monitor:
                 confidence >= .55 and hand_distance(k,box) < .24
                 for box,confidence in devices)]
             if search:
-                offset = (self.scan_index//4) % len(search)
+                room = self.live and not self.webcam
+                if room:
+                    search = [(b,k) for b,k in search if not phone.using_computer(k,self.workspaces)]
+                offset = 0 if room else (self.scan_index//4) % len(search)
                 zoom = phone.hand_devices(self.aux[0], frame, search[offset:]+search[:offset],
-                                          scored=True)
+                                          scored=True, room_pass=self.scan_index if room else None)
                 self.scan_index += 1
             if self.webcam:
                 zoom.extend(self._webcam_face_phones(frame, poses))
             elif self.live and w >= 1280:
                 zoom.extend(self._room_face_phones(frame, poses, limit=1 if w <= 1280 else 3))
-                # A single crop is useful when a pose has no visible wrists.
-                missing = [b for b,k in poses if not (k[9:11,2] >= .4).any()]
-                if missing and not zoom:
-                    index = self.analysis_index % len(missing)
-                    zoom.extend(self._person_box_phones(frame, [missing[index]], limit=1))
+                # Use the spare crop on a chest with visible hands. A pose
+                # without wrists cannot qualify for evidence.
+                chests = [b for b,k in search if any(
+                    conf >= .45 and abs(y-k[5:7,1].mean()) <= .70*upper_scale(k)
+                    for _,y,conf in k[9:11])]
+                if chests and not zoom:
+                    chests.sort(key=lambda b:b[0])
+                    index = (self.analysis_index//3) % len(chests)
+                    zoom.extend(self._person_box_phones(frame, [chests[index]], limit=1))
         elif self.pose_net is not None:
             inputs = phone.blob(frame)
             try:
@@ -731,7 +739,7 @@ class Monitor:
                 overlap(box,b)>.35 for b,_ in zoom)
             # An independently detected device with a gripping hand can pass
             # near the face even when the crop classifier sees mostly skin.
-            grips = [phone.grip(k,box) for _,k in poses]
+            grips = [phone.grip(k,box,room=self.live and not self.webcam) for _,k in poses]
             held = any(g is not None and g.held for g in grips)
             ear_hold = self.live and held and confidence >= .22
             in_person = self.live and any(
@@ -912,9 +920,13 @@ class Monitor:
         poses = {tid:self.poses[tuple(b)] for b,tid in zip(people,track_ids)
                  if tuple(b) in self.poses}
         interaction = self.activity.interaction(poses, now)
-        phone_owners = self.handling.update(poses, phones, self.workspaces, now)
+        cropped = {tid for b,tid in zip(people,track_ids)
+                   if b[1] <= .03*frame.shape[0] and b[2] > .5*frame.shape[1]}
+        phone_owners = self.handling.update(poses, phones, self.workspaces, now, cropped=cropped)
         matched_tracks = set(phone_owners.values())
-        for box in phones:
+        for index, box in enumerate(phones):
+            if self.live and not self.webcam and index not in self.handling.supported:
+                continue
             marks.append((box, "phone"))
         self.last_devices = [(now,box) for box in phones]
         # Collect smoking candidates before confirmation.

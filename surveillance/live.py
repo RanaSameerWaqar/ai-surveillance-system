@@ -133,8 +133,8 @@ class LiveView:
                             continue
                         self.display = (self.generation, frame, now, self.pending[1].shape)
                         self.changed.notify_all()
-                    # Publish one startup photo per launch, independent of model loading.
-                    if not code and not startup_saved and now >= retry_at:
+                    # The room saves event evidence only.
+                    if self.webcam is not None and not code and not startup_saved and now >= retry_at:
                         retry_at = now + 5
                         try:
                             saved = SnapshotWriter(self.root).save(
@@ -262,7 +262,7 @@ class LiveView:
                 if session != generation:
                     if session is not None:
                         monitor = Monitor(**options)
-                    writer = SnapshotWriter(self.root)
+                    writer = SnapshotWriter(self.root, crop_phone=not webcam)
                     session = generation
                     # Load models once, then skip frames from startup.
                     with self.changed:
@@ -300,6 +300,7 @@ class LiveView:
                                         wrists=sum(int((k[9:11,2]>=.4).sum()) for k in monitor.poses.values()),
                                         candidates=monitor.candidate_count,
                                         verified_devices=len(monitor.last_devices),
+                                        phone_rejections=monitor.handling.rejections,
                                         grips=sum(h[-1][1] is not None for h in monitor.handling.history.values()),
                                         computer_visible=bool(monitor.workspaces),
                                         motion_samples=len(monitor.activity.observations),
