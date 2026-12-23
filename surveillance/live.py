@@ -239,7 +239,7 @@ class LiveView:
                 a,b,c,d = (round(v*scale) for v in (x,y,w,h))
                 cv2.rectangle(frame,(a,b),(a+c,b+d),(70,210,90),2)
                 cv2.putText(frame,"person",(a,max(13,b-4)),0,.42,(70,210,90),1,cv2.LINE_AA)
-            quality = 76 if self.webcam is None else 83
+            quality = 81 if self.webcam is None else 83
             ok, jpeg = cv2.imencode(".jpg", frame, [cv2.IMWRITE_JPEG_QUALITY, quality])
             if ok:
                 with self.changed:

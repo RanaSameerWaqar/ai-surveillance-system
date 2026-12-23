@@ -9,6 +9,29 @@ from tests.test_activity import pose
 
 
 class RoomTests(unittest.TestCase):
+    @patch("surveillance.monitor.phone.infer")
+    def test_left_seat_keeps_one_visible_wrist(self,infer):
+        from surveillance.camera import desk_bounds
+        m = Monitor.__new__(Monitor)
+        m.aux = (None,None)
+        l,t,r,b = desk_bounds(1280,720)
+        self.assertLess(l,210)
+        self.assertLess(t,390)
+        m.desk = np.zeros((b-t,r-l,3),np.uint8)
+        k = pose()
+        k[9,:2] = (70,80)
+        k[10,2] = 0
+        infer.side_effect = [[], [([10,0,120,160],k)]]
+        poses = []
+        m._scan_desk(1280,720,poses)
+        self.assertEqual(len(poses),1)
+        np.testing.assert_allclose(poses[0][1][9,:2],[l+70,t+80])
+        k[9,2] = 0
+        infer.side_effect = [[], [([10,0,120,160],k)]]
+        poses = []
+        m._scan_desk(1280,720,poses)
+        self.assertFalse(poses)
+
     def test_overhead_side_grips_require_raised_forearm_and_clear_device(self):
         from surveillance.phone import paired_hold
         p = pose()

@@ -89,7 +89,7 @@ skips color conversion on unused frames and sends the browser a preview
 up to 512 pixels wide at up to 15 fps. It samples frames up to 1280 pixels
 wide for AI and evidence about every 0.85 seconds. For a higher-resolution source, the worker also sends a small, synchronized
 crop of the foreground SAP desk to the detectors. The crop stays in memory.
-It spans 20% to 47% of frame width and the lower 35% of frame height.
+It spans 13.5% to 47% of frame width and the lower 49% of frame height.
 If you move the camera, adjust desk_bounds in surveillance/camera.py.
 The desk_scan field in /metrics reports crop width, pose count and raw
 phone proposals. A proposal alone cannot trigger evidence.
@@ -211,9 +211,9 @@ With the labeled phone archive installed, run the following from the project roo
 .\.runtime\Scripts\python.exe -m tools.train_room_phone
 ~~~
 
-The script uses reviewed boxes plus their horizontal reflections and the
+The script uses reviewed boxes at three scales, horizontal reflections and the
 original training partition. Validation selects the blend. Check the held-out
-results in reports/phone_room.json before restarting. The scores measure
+results in reports/phone_room.json. The candidate is saved separately in models/phone_room_candidate.npz. Back up the current room weights before promoting an accepted candidate to models/phone_room.npz and restarting. The scores measure
 object proposals on the public dataset. They do not measure sustained use,
 grip association or evidence capture. A phone resting on a desk remains a
 phone for training purposes. The separate grip checks decide when to save.

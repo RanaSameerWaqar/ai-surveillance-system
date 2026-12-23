@@ -26,7 +26,7 @@ DESK = 1 << 30
 
 def desk_bounds(width, height):
     """SAP foreground workstation, normalized to the fixed recorder view."""
-    return round(.20*width), round(.65*height), round(.47*width), height
+    return round(.135*width), round(.51*height), round(.47*width), height
 CONNECTING, NETWORK, OPEN_FAILED, LOST, BUSY, INVALID = range(1, 7)
 STATUS = {
     CONNECTING: "Connecting",

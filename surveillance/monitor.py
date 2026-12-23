@@ -650,7 +650,7 @@ class Monitor:
             box = mapped(local)
             points = landmarks.copy()
             points[:,:2] = points[:,:2]*[sx,sy]+[left,top]
-            if not room_visible(box,points) or min(points[9:11,2]) < .45:
+            if not room_visible(box,points) or max(points[9:11,2]) < .55:
                 continue
             # Keep the strongest wrist pair for the same shoulders. Overlapping
             # boxes from the adjacent chair must not steal this pose.
@@ -659,7 +659,7 @@ class Monitor:
                     np.linalg.norm(k[5:7,:2].mean(axis=0)-shoulders) < .48*upper_scale(points)]
             if same:
                 i = max(same,key=lambda i:overlap(poses[i][0],box))
-                if min(points[9:11,2]) > min(poses[i][1][9:11,2]):
+                if np.sum(points[9:11,2]) > np.sum(poses[i][1][9:11,2]):
                     poses[i] = (box,points)
             else:
                 poses.append((box,points))
@@ -770,7 +770,16 @@ class Monitor:
                     for _,y,conf in k[9:11])]
                 pairs = [k for _,k in poses if min(k[9:11,2]) >= .55
                          and .15*upper_scale(k) < np.linalg.norm(k[9,:2]-k[10,:2]) < 1.4*upper_scale(k)]
-                if pairs:
+                # Spend the existing crop budget on a raised single hand
+                # when the opposite arm is hidden by another seated person.
+                single = [(b,k) for b,k in search if min(k[9:11,2]) < .45 and any(
+                    k[i,2] >= .6 and k[i-2,2] >= .45 and
+                    k[i,1] < k[i-2,1]-.15*upper_scale(k) for i in (9,10))]
+                if single and self.analysis_index % 2 == 0:
+                    single.sort(key=lambda item: -upper_scale(item[1]))
+                    b,k = single[(self.analysis_index//6) % len(single)]
+                    zoom.extend(self._person_box_phones(frame,[b],limit=1))
+                elif pairs:
                     pairs.sort(key=lambda k: -upper_scale(k))
                     k = pairs[(self.analysis_index//4) % len(pairs)]
                     if self.follow_hands:

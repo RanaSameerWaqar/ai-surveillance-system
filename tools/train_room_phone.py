@@ -19,18 +19,23 @@ def reviewed(root):
         if image is None:
             raise ValueError("Missing training crop")
         h,w = image.shape[:2]
-        boxes = []
+        boxes, classes = [], []
         for label, group in enumerate(("equipment", "phone")):
             for x,y,bw,bh in groups[group]:
                 if min(x,y)<0 or min(bw,bh)<4 or x+bw>w or y+bh>h:
                     raise ValueError("Annotation outside image")
                 boxes.append([x,y,bw,bh])
-                targets.append(label)
-        for mirrored in (False, True):
-            pixels = cv2.flip(image,1) if mirrored else image
-            rects = [[w-x-bw,y,bw,bh] for x,y,bw,bh in boxes] if mirrored else boxes
-            rows.extend(encode(net,pixels,rects))
-        targets.extend(targets[-len(boxes):] if boxes else [])
+                classes.append(label)
+        # Simulate the smaller phone patches seen on the room analysis frame.
+        for factor in (1., .55, .35):
+            pixels = cv2.resize(image,None,fx=factor,fy=factor,interpolation=cv2.INTER_AREA)
+            rects = [[round(v*factor) for v in b] for b in boxes]
+            for mirrored in (False, True):
+                crop = cv2.flip(pixels,1) if mirrored else pixels
+                mapped = [[pixels.shape[1]-x-bw,y,bw,bh] for x,y,bw,bh in rects] if mirrored else rects
+                if mapped:
+                    rows.extend(encode(net,crop,mapped))
+                    targets.extend(classes)
     if set(targets) != {0,1}:
         raise ValueError("Need reviewed phone and equipment examples")
     return np.asarray(rows), np.asarray(targets)
@@ -39,9 +44,10 @@ def reviewed(root):
 def train():
     cv2.setNumThreads(1)
     local, labels = reviewed(DATA / "cache" / "sap_training")
-    print("Reviewed equipment and phones", np.bincount(labels)//2, flush=True)
+    print("Reviewed equipment and phones", np.bincount(labels)//6, flush=True)
     x,y,val,test,fresh = extract(False)
-    with np.load(MODELS / "phone.npz") as archive:
+    current = MODELS / "phone_room.npz"
+    with np.load(current if current.exists() else MODELS / "phone.npz") as archive:
         base = dict(archive)
     adapted = fit(np.vstack((x,local)),np.concatenate((y,labels)))
     # Mix the adapted weights with the baseline. Select only on validation
@@ -71,7 +77,7 @@ def train():
     print(json.dumps(report),flush=True)
     if not alpha:
         raise SystemExit("No validated adaptation. Keeping original weights.")
-    path = MODELS / "phone_room.npz"
+    path = MODELS / "phone_room_candidate.npz"
     temp = path.with_suffix(".tmp.npz")
     np.savez(temp,**model)
     temp.replace(path)
