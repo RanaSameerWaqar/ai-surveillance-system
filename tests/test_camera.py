@@ -19,12 +19,27 @@ from surveillance.live import LiveView
 
 
 class CameraTests(unittest.TestCase):
+    def test_desk_packet_does_not_replace_preview_or_survive_disconnect(self):
+        from io import BytesIO
+        child = Mock()
+        child.stdout = BytesIO(camera.HEADER.pack(camera.DESK|3,2)+bytes(range(18))+
+                               camera.HEADER.pack(0,camera.LOST)+
+                               camera.HEADER.pack(4,2)+bytes(range(24)))
+        frames = list(camera.packets(child))
+        self.assertEqual([code for code,_ in frames],[camera.DESK,camera.LOST,0])
+        view = LiveView()
+        with patch("surveillance.camera.start_capture"), patch(
+                "surveillance.camera.packets",return_value=frames), patch.object(view,"disconnect") as reset:
+            view.receive()
+        self.assertIsNone(view.desk)
+        self.assertIs(view.pending[1],frames[-1][1])
+
     def test_room_frame_sizes(self):
         main = np.zeros((1296, 2304, 3), np.uint8)
         analysis = camera.limit_width(main, camera.ROOM_WIDTH)
         preview = camera.limit_width(main, camera.PREVIEW_WIDTH)
         self.assertEqual(analysis.shape, (720, 1280, 3))
-        self.assertEqual(preview.shape, (360, 640, 3))
+        self.assertEqual(preview.shape, (288, 512, 3))
         self.assertIs(camera.limit_width(preview, camera.ROOM_WIDTH), preview)
 
     @patch.dict("os.environ")
@@ -155,7 +170,7 @@ class CameraTests(unittest.TestCase):
                     self.assertNotIn(self.config.host,str(response.headers))
                     self.assertEqual(response.headers["Cache-Control"],"no-store")
                     pixels = cv2.imdecode(np.frombuffer(response.read(),np.uint8),1)
-                    self.assertEqual(pixels.shape,frame.shape)
+                    self.assertEqual(pixels.shape,(288,512,3))
             finally:
                 server.shutdown()
 
@@ -221,6 +236,16 @@ class CameraTests(unittest.TestCase):
             pixels = cv2.imdecode(np.frombuffer(view.state[2],np.uint8),1)
             self.assertEqual(int(pixels[-1,-1,0]),serial*50)
             self.assertTrue((frame==serial*50).all())
+        # AI can fall behind without losing the stream. Suppress stale
+        # alerts but keep the connection status stable.
+        for serial,overlay in enumerate(((now-10,*view.overlay[1:]),None),3):
+            with view.changed:
+                view.overlay = overlay
+                view.display = (0,frame,monotonic(),frame.shape)
+                view.changed.notify_all()
+                self.assertTrue(view.changed.wait_for(lambda:view.serial>=serial, timeout=3))
+                self.assertEqual(view.state[:2],("Connected",[]))
+                self.assertTrue(view.state[2])
         view.disconnect("Reconnecting")
         self.assertEqual(view.state,("Reconnecting",[],None))
         self.assertIsNone(view.overlay)

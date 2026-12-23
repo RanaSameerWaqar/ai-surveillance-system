@@ -52,7 +52,9 @@ For console output without a preview window, add the headless option.
 
 ## Event snapshots
 
-SAP Room saves phone evidence only after three supported grip observations in the last five analysis passes, including the current pass. A phone box alone does not trigger a photo. The room requires a visible wrist supporting the phone above desk level. If either wrist overlaps a detected screen, laptop, keyboard or mouse, that person must qualify again from the beginning. A nearby colleague can still qualify independently.
+SAP Room saves phone evidence only after three supported grip observations in the last five analysis passes, including the current pass. A phone box alone does not trigger a photo. The room requires a visible wrist supporting the phone above desk level. Contact with computer equipment resets confirmation. A wrist just inside a laptop edge can qualify only when both visible hands support a compact phone outside the equipment, and the detector reports high confidence or agreement across views. A nearby colleague can still qualify independently.
+
+A head-only preview box can guide a closer pose scan. It cannot trigger a photo. The dashboard checks a crop containing both wrists for people holding phones beside a laptop.
 
 Room phone photos include the tracked person and associated phone, with a timestamp above the crop. Overlapping subjects can still appear. Review each capture for errors. Hidden hands, small objects and computer equipment outside the camera view can cause misses or false alerts.
 
@@ -102,7 +104,7 @@ Phone alerts require at least three device observations in five live camera fram
 
 ### Seated people in a shared room
 
-The SAP Room dashboard can read the recorder's main stream (channel suffix 01) on CPU. It caps the preview at 640 pixels wide and samples up to 1280 pixels wide for detection and snapshots. Overlapping tiles alternate between room sides. Only fresh wrist measurements contribute to phone alerts. The local review console shows the live feed, people and phone counts, inference time, and the snapshot library. The phone check can recognize an upright phone supported near the lower edge or a landscape phone between both hands. It rejects ambiguous ownership and device centers inside detected laptop, mouse or keyboard regions. Overlap with a computer can hide a real phone.
+The SAP Room dashboard can read the recorder's main stream (channel suffix 01) on CPU. It caps the preview at 512 pixels wide and samples up to 1280 pixels wide for detection and snapshots. Overlapping tiles alternate between room sides. Only fresh wrist measurements contribute to phone alerts. The local review console shows the live feed, people and phone counts, inference time, and the snapshot library. The phone check can recognize an upright phone supported near the lower edge or a landscape phone between both hands. It rejects ambiguous ownership and device centers inside detected laptop, mouse or keyboard regions. Overlap with a computer can hide a real phone.
 
 For smoking, the live monitor looks for repeated hand-to-mouth approaches and scores a crop around the face and hand. Nearby phones, cups and bottles suppress the smoking check. A gesture alone cannot establish smoking.
 

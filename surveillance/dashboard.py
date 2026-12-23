@@ -51,10 +51,17 @@ def revision(rows):
 
 
 class Viewer(BaseHTTPRequestHandler):
+    # Reuse the browser's connection for consecutive frame requests.
+    protocol_version = "HTTP/1.1"
+    disable_nagle_algorithm = True
+    timeout = 10
+
     def log_message(self, *args):
         pass
 
     def do_POST(self):
+        # This route does not consume a request body.
+        self.close_connection = True
         host = f"127.0.0.1:{self.server.server_port}"
         if self.path != "/delete-all":
             return self.send_error(404)
@@ -79,6 +86,7 @@ class Viewer(BaseHTTPRequestHandler):
         self.server.photos = {}
         data = json.dumps(dict(deleted=deleted, skipped=len(rows)-deleted)).encode()
         self.send_response(200)
+        self.send_header("Connection", "close")
         self.send_header("Content-Type", "application/json")
         self.send_header("Content-Length", str(len(data)))
         self.send_header("Cache-Control", "no-store")

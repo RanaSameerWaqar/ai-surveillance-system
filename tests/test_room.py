@@ -9,6 +9,118 @@ from tests.test_activity import pose
 
 
 class RoomTests(unittest.TestCase):
+    def test_overhead_side_grips_require_raised_forearm_and_clear_device(self):
+        from surveillance.phone import paired_hold
+        p = pose()
+        p[:5,2] = 0
+        p[5:11,:2] = [(68,64),(46,100),(100,110),(60,184),(126,127),(113,149)]
+        device = [125,89,30,52]
+        self.assertTrue(paired_hold(p,device,[]))
+        self.assertFalse(paired_hold(p,device,[(108,80,110,85)]))
+        h = Handling(4,window=5,room=True)
+        for t in (0,2,4):
+            owners = h.update({1:p},[device],[],t,paired={tuple(device)})
+            self.assertEqual(owners,{0:1} if t==4 else {})
+        p[8,1] = 145
+        self.assertFalse(paired_hold(p,device,[]))
+
+    @patch("surveillance.monitor.phone.infer")
+    def test_native_desk_capture_with_overlapping_people(self,infer):
+        from surveillance.camera import desk_bounds
+        from unittest.mock import Mock
+        m = Monitor(live=True,track_max_age=4)
+        m.models.clear()
+        m.aux = (Mock(),Mock())
+        m.pose_net = m.aux[1]
+        frame = np.zeros((720,1280,3),np.uint8)
+        l,t,r,b = desk_bounds(1280,720)
+        m.desk = np.zeros(((b-t)*2,(r-l)*2,3),np.uint8)
+        k = pose()
+        k[:5,2] = k[7:9,2] = 0
+        k[5:7,:2] = [(330,580),(368,640)]
+        k[9:11,:2] = [(426,604),(469,640)]
+        local = k.copy()
+        local[:,:2] = (local[:,:2]-[l,t])*2
+        other = k.copy()
+        other[:,:2] -= [65,60]
+        def predict(net,inputs,**kw):
+            if inputs[1][-2:] == (1280,720) and kw.get("pose"):
+                return [([190,430,330,285],other)]
+            if inputs[1][-2:] == (2*(r-l),2*(b-t)):
+                if kw.get("pose"):
+                    return [([(290-l)*2,(480-t)*2,490,470],local)]
+                return [([(432-l)*2,(599-t)*2,62,78],.88)]
+            return []
+        infer.side_effect = predict
+        for i in range(3):
+            m.analyze(frame,i*2)
+            self.assertEqual(len(m.events),int(i==2))
+        self.assertEqual(m.events[0].person,(290,480,245,235))
+        self.assertEqual(m.events[0].phones,((432,599,31,39),))
+
+    def test_follow_up_crop_never_votes_on_missing_frames(self):
+        from surveillance.phone import pending_centers
+        h = Handling(4,window=5,room=True)
+        p = pose()
+        p[9,:2] = (76,82)
+        self.assertFalse(h.update({1:p},[[64,72,12,20]],[],0))
+        self.assertFalse(h.update({1:p},[],[],2))
+        np.testing.assert_allclose(pending_centers(h.history,4,4),[[70,82]])
+        self.assertEqual(pending_centers(h.history,9,4),[])
+        self.assertFalse(h.update({1:p},[[64,72,12,20]],[],4))
+
+    def test_two_hands_at_laptop_edge_capture_and_cooldown(self):
+        from surveillance.snapshots import SnapshotWriter
+        from tempfile import TemporaryDirectory
+        from datetime import datetime
+        from unittest.mock import Mock
+        monitor = Monitor(live=True,track_max_age=4)
+        monitor.models.clear()
+        monitor.aux = (Mock(),Mock())
+        monitor.pose_net = monitor.aux[1]
+        frame = np.zeros((720,1280,3),np.uint8)
+        person = [290,480,245,235]
+        points = pose()
+        points[:5,2] = 0
+        points[5:7,:2] = [(330,580),(368,640)]
+        points[7:9,2] = 0
+        points[9:11,:2] = [(426,604),(469,640)]
+        monitor.head_hints = [(306,490,76,88)]
+        def infer(net, inputs, **kw):
+            if kw.get("workspaces") is not None:
+                kw["workspaces"].append((464,500,120,170))
+            # Only the tight two-wrist crop sees the device. The first
+            # stage and normal hand mosaic miss it.
+            if inputs[1][-2:] == (192,192):
+                return [([80,73,31,39],.83)]
+            return []
+        with TemporaryDirectory() as root, patch("surveillance.monitor.phone.infer",side_effect=infer), patch(
+                "surveillance.monitor.crop_pose",return_value=(person,points)):
+            writer = SnapshotWriter(root,crop_phone=True)
+            for i in range(4):
+                monitor.analyze(frame,i*2)
+                paths = writer.save(frame,monitor.events,i*2,datetime.now(),"Live")
+                self.assertEqual(len(paths),int(i==2))
+                if paths:
+                    self.assertEqual(paths[0].parent.name,"phone_use")
+
+    def test_laptop_edge_requires_verified_device_and_both_hands(self):
+        p = pose()
+        p[9:11,:2] = [(59,76),(81,91)]
+        box = [63,71,14,20]
+        laptop = [(79,45,100,70)]
+        for mode in ("unverified","typing","screen","desk"):
+            h = Handling(4,window=5,room=True)
+            points = p.copy()
+            if mode == "typing":
+                points[10,:2] = (110,95)
+            if mode == "desk":
+                points[9:11,1] = 111
+            for t in (0,2,4,6):
+                self.assertFalse(h.update({1:points},[box],
+                    [(55,45,100,70)] if mode=="screen" else laptop,t,
+                    paired=() if mode=="unverified" else {tuple(box)}))
+
     def test_chest_side_grip_and_lowered_elbow_control(self):
         h = Handling(4,window=5,room=True)
         p = pose()

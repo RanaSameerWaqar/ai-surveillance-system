@@ -39,6 +39,7 @@ class LiveView:
             self.root = self.root / "webcam"
         self.changed = Condition()
         self.pending = None
+        self.desk = None
         self.display = None
         self.overlay = None
         self.heads = {}
@@ -78,6 +79,7 @@ class LiveView:
         with self.changed:
             self.generation += 1
             self.pending = None
+            self.desk = None
             self.display = None
             self.metrics = {}
             self.heads = {}
@@ -107,8 +109,13 @@ class LiveView:
                 if self.closed:
                     return
                 self.process = camera.start_capture(webcam=self.webcam)
+            desk = None
             for code, frame in camera.packets(self.process):
+                if code == camera.DESK:
+                    desk = frame
+                    continue
                 if code not in (0, camera.PREVIEW):
+                    desk = None
                     message = camera.STATUS[code]
                     if self.webcam is not None and code == camera.OPEN_FAILED:
                         message = "Webcam unavailable. Check Windows camera access and close other camera apps"
@@ -129,6 +136,7 @@ class LiveView:
                         if not code:
                             stamp = datetime.now().astimezone()
                             self.pending = (self.generation, frame, now, stamp)
+                            self.desk, desk = desk, None
                         if self.pending is None:
                             continue
                         self.display = (self.generation, frame, now, self.pending[1].shape)
@@ -206,8 +214,8 @@ class LiveView:
             if self.webcam is None:
                 frame = camera.limit_width(frame, camera.PREVIEW_WIDTH)
             scale = frame.shape[1] / shape[1]
-            # Analyze can finish a newer frame before preview draws the current
-            # one. Keep those boxes instead of flashing "Waiting for AI".
+            # Overlay freshness affects annotations only. The frame watchdog
+            # in latest() and capture errors own the connection status.
             if overlay is not None and abs(now-overlay[0]) <= (8.0 if self.webcam is not None else 4.5) and shape == overlay[1]:
                 _, _, marks, fight, labels, events, writer = overlay
                 people = [b for b,label in marks if label!="phone"]
@@ -224,16 +232,15 @@ class LiveView:
                     cv2.putText(frame, "Possible fight", (12, 32), 0, .8, (0,0,255), 2)
                 elif any(event.category == "harassment" for event in events):
                     cv2.putText(frame, "Possible harassment", (12, 32), 0, .8, (0,140,255), 2)
-            else:
-                status = "Live video. Waiting for AI"
-                if scale == 1 and unique:
-                    frame = frame.copy()
+            elif scale == 1 and unique:
+                frame = frame.copy()
             partial = heads.extra_heads(people, unique)
             for x,y,w,h in partial:
                 a,b,c,d = (round(v*scale) for v in (x,y,w,h))
                 cv2.rectangle(frame,(a,b),(a+c,b+d),(70,210,90),2)
                 cv2.putText(frame,"person",(a,max(13,b-4)),0,.42,(70,210,90),1,cv2.LINE_AA)
-            ok, jpeg = cv2.imencode(".jpg", frame, [cv2.IMWRITE_JPEG_QUALITY, 83])
+            quality = 76 if self.webcam is None else 83
+            ok, jpeg = cv2.imencode(".jpg", frame, [cv2.IMWRITE_JPEG_QUALITY, quality])
             if ok:
                 with self.changed:
                     if generation == self.generation and not self.closed:
@@ -259,6 +266,9 @@ class LiveView:
                         return
                     last = self.pending
                     generation, frame, now, stamp = last
+                    desk = self.desk
+                    hints = [box for t,shape,boxes in self.heads.values()
+                             if shape == frame.shape and abs(now-t) < 5 for box in boxes]
                 if session != generation:
                     if session is not None:
                         monitor = Monitor(**options)
@@ -270,6 +280,9 @@ class LiveView:
                             continue
                 started = monotonic()
                 view, scale = analysis_view(frame) if self.webcam is None else (frame, 1.0)
+                if self.webcam is None:
+                    monitor.desk = desk
+                    monitor.head_hints = [tuple(round(v*scale) for v in b) for b in hints]
                 marks, fight = monitor.analyze(view, now)
                 if scale != 1:
                     marks = [(restore_box(box, scale), label) for box, label in marks]
@@ -300,6 +313,7 @@ class LiveView:
                                         wrists=sum(int((k[9:11,2]>=.4).sum()) for k in monitor.poses.values()),
                                         candidates=monitor.candidate_count,
                                         verified_devices=len(monitor.last_devices),
+                                        desk_scan=monitor.desk_stats,
                                         phone_rejections=monitor.handling.rejections,
                                         grips=sum(h[-1][1] is not None for h in monitor.handling.history.values()),
                                         computer_visible=bool(monitor.workspaces),

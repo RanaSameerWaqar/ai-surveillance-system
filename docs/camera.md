@@ -86,8 +86,15 @@ Preview and AI workers independently take the latest frame from one connection.
 For a CPU-only main-stream setup, select the channel ending in 01. The recorder
 still transmits the original video and the laptop decodes it. The worker
 skips color conversion on unused frames and sends the browser a preview
-up to 640 pixels wide at about 6 fps. It samples frames up to 1280 pixels
-wide for AI and evidence about every 0.65 seconds. Actual detection speed
+up to 512 pixels wide at up to 15 fps. It samples frames up to 1280 pixels
+wide for AI and evidence about every 0.85 seconds. For a higher-resolution source, the worker also sends a small, synchronized
+crop of the foreground SAP desk to the detectors. The crop stays in memory.
+It spans 20% to 47% of frame width and the lower 35% of frame height.
+If you move the camera, adjust desk_bounds in surveillance/camera.py.
+The desk_scan field in /metrics reports crop width, pose count and raw
+phone proposals. A proposal alone cannot trigger evidence.
+
+Actual detection speed
 depends on CPU load. Analysis uses the newest available frame and skips
 older frames. Room annotations expire after 4.5 seconds.
 
@@ -181,3 +188,33 @@ local live endpoint and optional preview. surveillance/monitor.py shares its
 drawing function. The monitor and surveillance/crops.py direct RTSP inputs
 to the private dashboard workflow. README.md links this guide and .gitignore
 excludes local settings and footage. Recorder settings and existing model weights are unchanged.
+
+
+## Training the optional SAP Room phone verifier
+
+The room dashboard loads models/phone_room.npz when available. The webcam
+and ordinary evaluation commands keep using models/phone.npz. To revert,
+move the room weights out of models and restart the room dashboard.
+
+Keep reviewed desk crops in data/cache/sap_training. Create labels.json in
+that directory using the image filenames as keys. For example, a crop with
+one keyboard and one phone could have these pixel coordinates in x, y,
+width, height order.
+
+~~~json
+{"desk.jpg": {"equipment": [[120, 40, 100, 60]], "phone": [[20, 90, 23, 45]]}}
+~~~
+
+With the labeled phone archive installed, run the following from the project root.
+
+~~~powershell
+.\.runtime\Scripts\python.exe -m tools.train_room_phone
+~~~
+
+The script uses reviewed boxes plus their horizontal reflections and the
+original training partition. Validation selects the blend. Check the held-out
+results in reports/phone_room.json before restarting. The scores measure
+object proposals on the public dataset. They do not measure sustained use,
+grip association or evidence capture. A phone resting on a desk remains a
+phone for training purposes. The separate grip checks decide when to save.
+Keep local images, labels, reports and room weights out of version control.

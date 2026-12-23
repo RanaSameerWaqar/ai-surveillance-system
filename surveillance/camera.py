@@ -21,6 +21,12 @@ CONFIG = ROOT / ".env.camera"
 HEADER = struct.Struct("!II")
 # High bit of a frame width identifies a preview that is never eligible for AI.
 PREVIEW = 1 << 31
+DESK = 1 << 30
+
+
+def desk_bounds(width, height):
+    """SAP foreground workstation, normalized to the fixed recorder view."""
+    return round(.20*width), round(.65*height), round(.47*width), height
 CONNECTING, NETWORK, OPEN_FAILED, LOST, BUSY, INVALID = range(1, 7)
 STATUS = {
     CONNECTING: "Connecting",
@@ -94,7 +100,8 @@ def acquire(lock):
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
 
 
-PREVIEW_WIDTH = 640
+PREVIEW_WIDTH = 512
+PREVIEW_FPS = 15
 ROOM_WIDTH = 1280
 
 
@@ -132,7 +139,10 @@ def capture(camera, stop, send, once=False, *, sample=False):
                         now = monotonic()
                         if now < next_sample:
                             continue
-                        next_sample = now + .15
+                        # Keep a steady cadence across decoder jitter. Skip
+                        # missed intervals instead of sending a catch-up burst.
+                        period = 1 / PREVIEW_FPS
+                        next_sample = max(next_sample + period, now + period * .5)
                         ok, frame = cap.retrieve()
                     else:
                         ok, frame = cap.read()
@@ -216,9 +226,16 @@ def worker():
             now = monotonic()
             preview = room and now < next_full
             if room:
+                if not preview and frame.shape[1] > ROOM_WIDTH:
+                    # Send only the desk at native resolution, immediately
+                    # before the matching analysis frame on the same pipe.
+                    left,top,right,bottom = desk_bounds(frame.shape[1],frame.shape[0])
+                    desk = np.ascontiguousarray(frame[top:bottom,left:right])
+                    out.write(HEADER.pack(DESK | desk.shape[1], desk.shape[0]))
+                    out.write(memoryview(desk).cast("B"))
                 frame = limit_width(frame, PREVIEW_WIDTH if preview else ROOM_WIDTH)
                 if not preview:
-                    next_full = now + .65
+                    next_full = now + .85
             h, w = frame.shape[:2]
             if preview:
                 w |= PREVIEW
@@ -282,8 +299,10 @@ def packets(process):
                 raise ValueError
             yield height, None
             continue
-        kind = width & PREVIEW
-        width &= ~PREVIEW
+        kind = width & (PREVIEW | DESK)
+        width &= ~(PREVIEW | DESK)
+        if kind == PREVIEW | DESK:
+            raise ValueError
         if not (width and height) or width * height > 4096 * 2160:
             raise ValueError
         frame = np.empty((height, width, 3), dtype=np.uint8)

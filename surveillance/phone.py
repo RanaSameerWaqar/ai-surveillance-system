@@ -248,6 +248,61 @@ def using_computer(points, workspaces):
                for a,b,w,h in workspaces)
 
 
+def angled_support(points, box):
+    """Verify a raised phone using the forearms in a foreshortened side view."""
+    if min(points[5:11,2]) < .50:
+        return False
+    x,y,w,h = box
+    span = upper_scale(points)
+    center = np.array([x+w/2,y+h/2])
+    wrists = points[9:11,:2]
+    arms = wrists-points[7:9,:2]
+    # Side views compress shoulder width. Use visible forearm length as
+    # a bounded second scale instead of treating the device as a screen.
+    span = max(span, min(1.5*span, float(np.linalg.norm(arms,axis=1).max())))
+    if not (.22*span <= max(w,h) <= .90*span and min(w,h) >= .40*max(w,h)):
+        return False
+    # Require both hands at the device and a forearm clearly raised from
+    # the desk. Short extensions account for wrists ending before the palm.
+    if (arms[:,1].min() > -.25*span or np.ptp(wrists[:,1]) < .32*span
+            or center[1] > points[5:7,1].mean()+.90*span
+            or not wrists[:,1].min()-.30*h <= center[1] <= wrists[:,1].max()-.16*h):
+        return False
+    palms = wrists + np.clip(.25*arms,-.22*span,.22*span)
+    def distances(anchors):
+        return np.linalg.norm(np.maximum(abs(anchors-center)-[w/2,h/2],0),axis=1)
+    gaps = np.minimum(distances(wrists), distances(palms))
+    return bool(gaps.max() <= .20*span and gaps.min() <= .06*span)
+
+
+def paired_hold(points, box, workspaces):
+    """Check a compact phone between two hands seen obliquely from above."""
+    if min(points[5:7,2]) < .4 or min(points[9:11,2]) < .55:
+        return False
+    span = upper_scale(points)
+    x,y,w,h = box
+    center = np.array([x+w/2, y+h/2])
+    hands = points[9:11,:2]
+    standard = (.18*span <= max(w,h) <= .85*span and min(w,h) >= .36*max(w,h)
+            and hands[:,0].min() < center[0] < hands[:,0].max()
+            and np.ptp(hands[:,0]) >= .55*w
+            and hands[:,1].max() >= center[1]+.16*h
+            and center[1] <= points[5:7,1].mean()+.65*span)
+    gap = np.maximum(abs(hands-center)-[w/2,h/2],0)
+    if not ((standard and np.linalg.norm(gap,axis=1).max() <= .23*span)
+            or angled_support(points,box)):
+        return False
+    # Permit a wrist projected just over a laptop edge, never a phone
+    # centered on equipment or hands positioned over the keyboard.
+    for a,b,c,d in workspaces:
+        if a <= center[0] <= a+c and b <= center[1] <= b+d:
+            return False
+        inside = [min(u-a,a+c-u,v-b,b+d-v) for u,v in hands]
+        if min(inside) >= 0 or max(inside) > .22*span:
+            return False
+    return not on_computer(box,workspaces)
+
+
 def room_hold(points, box, result):
     """Require visible support above desk level in the current room frame."""
     if not result.held or result.distance > .14 or max(box[2:]) > .90*result.span:
@@ -427,6 +482,16 @@ def torso_hold(points, box):
     return Grip(float(np.linalg.norm(center-hand))/span, side, center, hand.copy(), span, True)
 
 
+def pending_centers(history, now, gap):
+    """Prefer recent unconfirmed grips until the confirmation window expires."""
+    centers = []
+    for rows in history.values():
+        fresh = [g.center for t,g,_ in rows[-5:] if g is not None and 0 <= now-t <= 2*gap]
+        if fresh and len(fresh) < 3 and now-rows[0][0] <= 4*gap:
+            centers.append(fresh[-1].copy())
+    return centers
+
+
 class Handling:
     """Confirm repeated hand and device observations for the same person."""
     def __init__(self, gap, window=4, webcam=False, room=False):
@@ -438,14 +503,12 @@ class Handling:
         self.supported = set()
         self.rejections = {}
 
-    def update(self, poses, boxes, workspaces, now, *, cropped=()):
+    def update(self, poses, boxes, workspaces, now, *, cropped=(), paired=()):
         candidates = {}
         self.supported = set()
         self.rejections = dict(screen=0, no_wrist=0, ambiguous=0, computer=0, unsupported=0)
         blocked = {tid for tid, points in poses.items()
                    if self.room and using_computer(points, workspaces)}
-        for tid in blocked:
-            self.history.pop(tid, None)
         for index, box in enumerate(boxes):
             if on_computer(box, workspaces):
                 self.rejections["screen"] += 1
@@ -474,12 +537,18 @@ class Handling:
                 self.supported.add(index)
             # Resolve ownership first so a blocked user's phone cannot be
             # reassigned to a more distant colleague.
-            if tid in blocked or (self.room and not room_hold(poses[tid], box, result)):
+            supported_pair = (self.room and tuple(box) in paired and
+                              paired_hold(points, box, workspaces))
+            if supported_pair:
+                result = result._replace(held=True)
+            elif tid in blocked or (self.room and not room_hold(poses[tid], box, result)):
                 self.rejections["computer" if tid in blocked else "unsupported"] += 1
                 continue
             if tid not in candidates or result.distance < candidates[tid][1].distance:
                 candidates[tid] = index, result
 
+        for tid in blocked - candidates.keys():
+            self.history.pop(tid, None)
         self.supported.update(index for index, _ in candidates.values())
         confirmed = {}
         self.history = {k:v for k,v in self.history.items() if now-v[-1][0]<=self.gap}
