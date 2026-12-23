@@ -9,6 +9,19 @@ from .paths import MODELS
 MODEL = MODELS / "head.onnx"
 
 
+def glass_reflection(frame, box):
+    """Reject faint head silhouettes on the fixed SAP Room glass panel."""
+    x, y, w, h = box
+    height, width = frame.shape[:2]
+    cx, cy = (x + w/2)/width, (y + h/2)/height
+    if not (.46 <= cx <= .535 and .025 <= cy <= .135):
+        return False
+    # Keep distinct foreground heads even when they cross the panel.
+    patch = cv2.cvtColor(frame[y:y+h, x:x+w], cv2.COLOR_BGR2GRAY)
+    dark, light = np.percentile(patch, (5, 95))
+    return light - dark < 65 and light < 125
+
+
 def contains_head(person, head):
     x, y, w, h = person
     a, b, c, d = head
@@ -54,7 +67,10 @@ class HeadDetector:
             y2 = min(height,round((y+h/2-oy)/scale))
             if x2<=x1 or y2<=y1:
                 continue
-            boxes.append((left+x1,y1,x2-x1,y2-y1))
+            box = (left+x1,y1,x2-x1,y2-y1)
+            if glass_reflection(frame, box):
+                continue
+            boxes.append(box)
             scores.append(float(score))
         keep = cv2.dnn.NMSBoxes(boxes,scores,.42,.4)
         current = [boxes[i] for i in np.asarray(keep,dtype=int).ravel()]

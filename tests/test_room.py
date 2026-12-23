@@ -9,6 +9,21 @@ from tests.test_activity import pose
 
 
 class RoomTests(unittest.TestCase):
+    def test_glass_reflection_never_becomes_a_repeated_person(self):
+        from surveillance.heads import HeadDetector
+        from unittest.mock import Mock
+        net = Mock()
+        # The right scan starts at x=560 and scales 720 pixels to 640.
+        net.forward.return_value = np.array(
+            [[[64,64,32,32,.93],[144,64,32,32,.93]]], np.float32).transpose(0,2,1)
+        frame = np.full((720,1280,3),55,np.uint8)
+        with patch("surveillance.heads.camera_networks",return_value=(net,)):
+            detector = HeadDetector()
+        for _ in range(2):
+            self.assertEqual(detector.scan(frame,1),[(704,54,36,36)])
+        frame[54:90,614:632] = 205
+        self.assertIn((614,54,36,36),detector.scan(frame,1))
+
     @patch("surveillance.monitor.phone.infer")
     def test_left_seat_keeps_one_visible_wrist(self,infer):
         from surveillance.camera import desk_bounds
